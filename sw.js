@@ -1,4 +1,4 @@
-const CACHE_NAME = 'parikramapath-v16';
+const CACHE_NAME = 'parikramapath-v17';
 const TILE_CACHE = 'parikrama-map-tiles-v1';
 
 const APP_ASSETS = [

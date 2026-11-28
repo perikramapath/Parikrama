@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - OFFLINE AUTO-SYNC, PERMANENT START LOCK & FAST HYBRID CUSTOM+ROAD DISTANCE
+// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION FOR 1500+ PADAVS & FAST MOBILE LOAD
 // =========================================================
 
 window.map = null;
@@ -8,6 +8,7 @@ window.routeLayer = L.layerGroup();
 window.autoPadavLinkLayer = L.layerGroup();
 window.adminLiveYatrisLayer = L.layerGroup();
 window.activeYatraPadavs = [];
+window.filteredPadavsPool = [];
 window.activeCustomRoutes = [];
 window.padavMarkersMap = {};
 window.adminYatriMarkersMap = {};
@@ -16,6 +17,7 @@ window.osrmDistanceCache = {};
 window.routeMatchCache = {};
 window.preparedCustomPolylinesCache = null;
 window.focusedOriginPadavId = null;
+window._viewportRenderTimer = null;
 
 // Live Yatri GPS Tracking, 500m Auto-Hide & Branch Selection
 window.yatriLiveCoords = null;
@@ -142,7 +144,7 @@ window.setManualStartPadav = function(padavId) {
     const badgeEl = document.getElementById('activeStartBadge');
     if (badgeEl) badgeEl.innerText = found.name;
 
-    renderIsolatedPadavs(window.activeYatraPadavs);
+    renderIsolatedPadavs(window.activeYatraPadavs, true);
     alert(`🚩 "${found.name}" को आपका स्थायी प्रारंभिक पड़ाव लॉक कर दिया गया है।`);
 };
 
@@ -348,7 +350,8 @@ function renderCustomRoutesOnMap() {
         L.polyline(r.coordinates, {
             color: r.color || window.activeYatra?.theme_color || '#d84315',
             weight: 4,
-            opacity: 0.68
+            opacity: 0.68,
+            smoothFactor: 1.5
         }).bindPopup(popupHtml).addTo(window.routeLayer);
     });
 }
@@ -415,7 +418,9 @@ window.deleteCustomRouteLine = async function(routeKey) {
     invalidateCustomRouteCaches();
 
     if (window.ParikramaOffline) {
-        window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+        setTimeout(() => {
+            window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+        }, 500);
     }
 
     renderCustomRoutesOnMap();
@@ -522,7 +527,6 @@ window.searchQuickAddPadavLocation = async function() {
 
 // =========================================================
 // FAST BOUNDING-BOX & CACHED BIDIRECTIONAL CUSTOM ROUTE + HYBRID ROAD CONNECTOR
-// (Prevents CPU freeze / Page Unresponsive even with 1000+ route points)
 // =========================================================
 function getAllCustomRoutePolylines() {
     const routes = window.activeCustomRoutes || [];
@@ -549,7 +553,6 @@ function getAllCustomRoutePolylines() {
         }
 
         if (pts.length >= 2) {
-            // Cumulative distance array taaki kisi bhi do index ke beech ki duri O(1) me mile
             const cumMeters = new Float64Array(pts.length);
             for (let i = 1; i < pts.length; i++) {
                 cumMeters[i] = cumMeters[i - 1] + getDistanceInMeters(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
@@ -628,7 +631,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     const snapToleranceMeters = 850;
     let bestFullMeters = Infinity;
 
-    // 1. Single custom route mein dono padav (A->B aur B->A dono dishaon me)
     for (const polyItem of polylines) {
         const nearStart = getNearestPointOnPolyline(lat1, lng1, polyItem);
         if (nearStart.distMeters > snapToleranceMeters) continue;
@@ -652,7 +654,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return res;
     }
 
-    // 2. Do jude hue (chained) custom route segments (A->B aur B->A dono me - fast stride sampling)
     for (let i = 0; i < polylines.length; i++) {
         const polyA = polylines[i];
         const startOnA = getNearestPointOnPolyline(lat1, lng1, polyA);
@@ -661,7 +662,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         for (let j = 0; j < polylines.length; j++) {
             if (i === j) continue;
             const polyB = polylines[j];
-            // Bounding box overlap check
             if (polyA.bbox.maxLat + 0.01 < polyB.bbox.minLat || polyA.bbox.minLat - 0.01 > polyB.bbox.maxLat ||
                 polyA.bbox.maxLng + 0.01 < polyB.bbox.minLng || polyA.bbox.minLng - 0.01 > polyB.bbox.maxLng) {
                 continue;
@@ -709,8 +709,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return res;
     }
 
-    // 3. PARTIAL HYBRID: Start padav custom route par hai aur custom route jahan road par khatam hota hai,
-    // wahan se aage target padav road par hai (A->B) YA Start road par hai aur Target custom route par (return B->A)
     let bestPartial = null;
     let bestHeuristicMeters = Infinity;
     const directSpanMeters = getDistanceInMeters(lat1, lng1, lat2, lng2);
@@ -817,7 +815,6 @@ function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     const lat2 = parseFloat(toPadav.lat);
     const lng2 = parseFloat(toPadav.lng);
 
-    // 1. Custom Route ya Hybrid (Custom + Road) duri check karein
     const match = findCustomRouteMatch(lat1, lng1, lat2, lng2);
     if (match) {
         if (match.mode === 'full') return match.customKm;
@@ -831,18 +828,15 @@ function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
         }
     }
 
-    // 2. OSRM cached distance
     const cacheKey = `${fromPadav.id}_${toPadav.id}_${routeIdx}`;
     if (window.osrmDistanceCache[cacheKey]) {
         return window.osrmDistanceCache[cacheKey];
     }
 
-    // 3. Saved distance fallback
     if (savedKm && parseFloat(savedKm) > 0) {
         return parseFloat(savedKm);
     }
 
-    // 4. 100% Offline fallback: hamesha anumanit road/pagdandi km turant dikhayein
     return getOfflineEstimatedPathKm(lat1, lng1, lat2, lng2);
 }
 
@@ -882,7 +876,6 @@ async function fetchRealRoadKmAsync(fromPadav, toPadav, routeIdx = 0) {
     const lat2 = parseFloat(toPadav.lat);
     const lng2 = parseFloat(toPadav.lng);
 
-    // 1. Custom Route ya Hybrid (Custom + Road) check karein
     const match = findCustomRouteMatch(lat1, lng1, lat2, lng2);
     if (match) {
         if (match.mode === 'full') {
@@ -1021,7 +1014,6 @@ function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
             return { list: sameTatManual, isAuto: false };
         }
 
-        // Sirf sabse nazdeeki 5 padav par hi custom route check karein taaki UI kabhi freeze na ho
         const nearCandidates = (window.activeYatraPadavs || [])
             .filter(other => {
                 if (String(other.id) === String(p.id)) return false;
@@ -1593,15 +1585,7 @@ function processYatriLiveGpsCoordinates(uLat, uLng, accuracy = 0) {
     if (statusChanged) {
         applyMapFilters();
     } else {
-        const subVal = document.getElementById('subRouteFilter')?.value || 'all';
-        const catVal = document.getElementById('categoryFilter')?.value || 'all';
-        const currentVisible = (window.activeYatraPadavs || []).filter(p =>
-            (isUserAdminOrMod() || !window.passedPadavIds.has(p.id)) &&
-            !window.abandonedBranchIds.has(p.id) &&
-            (subVal === 'all' || p.sub_route === subVal) &&
-            (catVal === 'all' || p.category === catVal)
-        );
-        drawAutoPadavConnectingLines(currentVisible);
+        drawAutoPadavConnectingLines(window.filteredPadavsPool);
     }
 }
 
@@ -1684,7 +1668,7 @@ async function initAndLoadIsolatedMap() {
     const initialZoom = (window.yatriLiveCoords || window.selectedStartPadav) ? 13 : (window.activeYatra.default_zoom || 10);
 
     if (!window.map) {
-        window.map = L.map('map', { zoomControl: false, maxZoom: 19 }).setView([initialLat, initialLng], initialZoom);
+        window.map = L.map('map', { zoomControl: false, maxZoom: 19, preferCanvas: true }).setView([initialLat, initialLng], initialZoom);
         L.control.zoom({ position: 'bottomright' }).addTo(window.map);
 
         const osmStandardLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -1711,6 +1695,14 @@ async function initAndLoadIsolatedMap() {
         window.autoPadavLinkLayer.addTo(window.map);
         window.padavLayer.addTo(window.map);
         window.adminLiveYatrisLayer.addTo(window.map);
+
+        // Mobile Fast Load: Map pan/zoom hone par sirf screen par dikhne wale padavs hi render karein
+        window.map.on('moveend zoomend', () => {
+            clearTimeout(window._viewportRenderTimer);
+            window._viewportRenderTimer = setTimeout(() => {
+                renderViewportPadavMarkers();
+            }, 80);
+        });
 
         injectLocateMeButtonOnMap();
         injectNextPadavPickerSearch();
@@ -1757,11 +1749,12 @@ async function initAndLoadIsolatedMap() {
         window.autoPadavLinkLayer.clearLayers();
         window.adminLiveYatrisLayer.clearLayers();
         window.adminYatriMarkersMap = {};
+        window.padavMarkersMap = {};
         window.map.setView([initialLat, initialLng], initialZoom);
         injectLocateMeButtonOnMap();
     }
 
-    setTimeout(() => { if (window.map) window.map.invalidateSize(); }, 200);
+    setTimeout(() => { if (window.map) window.map.invalidateSize(); }, 150);
 
     // 1. CUSTOM DRAWN ROUTES + PADAVS LOAD (ONLINE + AUTOMATIC OFFLINE FALLBACK)
     let loadedRoutes = [];
@@ -1793,24 +1786,26 @@ async function initAndLoadIsolatedMap() {
     }
 
     if (navigator.onLine && window.ParikramaOffline && loadedPadavs.length > 0) {
-        window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, loadedPadavs, loadedRoutes);
+        setTimeout(() => {
+            window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, loadedPadavs, loadedRoutes);
+        }, 1200);
     }
 
     window.activeCustomRoutes = loadedRoutes;
     invalidateCustomRouteCaches();
     renderCustomRoutesOnMap();
 
-    // 2. AB PADAVS RENDER KAREIN
+    // 2. AB PADAVS RENDER KAREIN (VIEWPORT VIRTUALIZED FOR 1500+ PADAVS)
     window.activeYatraPadavs = loadedPadavs;
     if (window.selectedStartPadav && window.activeYatraPadavs.length > 0) {
         const freshMatch = window.activeYatraPadavs.find(item => String(item.id) === String(window.selectedStartPadav.id));
         if (freshMatch) window.selectedStartPadav = freshMatch;
     }
-    renderIsolatedPadavs(window.activeYatraPadavs);
+    renderIsolatedPadavs(window.activeYatraPadavs, true);
 
     // 3. AGAR SUPER_ADMIN YA ADMIN HAI TO SABHI ACTIVE YATRIS KI LIVE LOCATION LOAD KAREIN
     if (isStrictSuperOrAdmin()) {
-        loadAllActiveYatrisForAdmin();
+        setTimeout(loadAllActiveYatrisForAdmin, 600);
     }
 
     // 4. AGAR PEHLE SE CHALU GPS FOLLOW RECORDING BACKUP ME HAI TO USE TURANT RESTORE KAREIN
@@ -2020,164 +2015,138 @@ async function drawAutoPadavConnectingLines(visibleList) {
     updateLiveNavigationHud(currentOriginPadav, hudEntries);
 }
 
-function renderIsolatedPadavs(list) {
-    if (!window.padavLayer || !Array.isArray(list)) return;
-    window.padavLayer.clearLayers();
-    window.padavMarkersMap = {};
-    if (window.ParikramaVisited) window.ParikramaVisited.clearRegistry();
-
+// =========================================================
+// LAZY POPUP HTML BUILDER (ONLY RUNS WHEN USER TAPS A MARKER)
+// =========================================================
+function buildPadavPopupHtmlOnDemand(p) {
     const adminMode = isUserAdminOrMod();
     const isLoggedInUser = !!window.currentUser;
-
-    const visiblePadavs = adminMode
-        ? list
-        : list.filter(p => !window.passedPadavIds.has(p.id) && !window.abandonedBranchIds.has(p.id));
-
-    drawAutoPadavConnectingLines(visiblePadavs);
+    const isStart = window.selectedStartPadav && String(window.selectedStartPadav.id) === String(p.id);
+    const isPointOnly = (p.category === 'Point');
+    const isPending = (p.status === 'pending');
 
     const yatraSlug = (window.activeYatra?.slug || '').toLowerCase();
     const yatraName = (window.activeYatra?.name || '').toLowerCase();
     const isNarmadaParikrama = yatraSlug.includes('narmada') || yatraName.includes('narmada');
 
-    visiblePadavs.forEach(p => {
-        if (!p.lat || !p.lng) return;
+    const pendingBadge = isPending
+        ? `<div style="background:#fff3e0; color:#e65100; border:1px solid #ffb74d; padding:3px 6px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">⏳ Admin Approval Pending</div>`
+        : '';
 
-        const isStart = window.selectedStartPadav && String(window.selectedStartPadav.id) === String(p.id);
-        const isPointOnly = (p.category === 'Point');
-        const isPending = (p.status === 'pending');
+    const startTag = isStart
+        ? `<div style="background:#2e7d32; color:white; padding:4px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">🚩 आपका प्रारंभिक पड़ाव</div>`
+        : `<button type="button" onclick="setManualStartPadav('${p.id}')" style="width:100%; background:#e8f5e9; color:#1b5e20; border:1px solid #a5d6a7; padding:4px 6px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:6px; cursor:pointer;">🚩 इसे प्रारंभिक पड़ाव (Start) बनाएं</button>`;
 
-        const emoji = isStart ? '🚩' : (
-            p.category === 'Mandir' ? '🛕' :
-            (p.category === 'Annakshetra' ? '🍛' :
-            (p.category === 'Medical' ? '🏥' :
-            (isPointOnly ? '📍' : '🛌')))
-        );
-        const borderCol = isStart ? '#2e7d32' : (isPending ? '#ff9800' : (isPointOnly ? '#546e7a' : (window.activeYatra?.theme_color || '#d84315')));
-        const size = isStart ? 38 : (isPointOnly ? 26 : 30);
+    let descriptionPreviewHtml = '';
+    if (p.description && p.description.trim().length > 0) {
+        const cleanOneLine = p.description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        descriptionPreviewHtml = `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; background:#fff8e1; border-left:3px solid #ff9800; padding:4px 7px; border-radius:4px; margin:5px 0;">
+                <span style="font-size:12px; color:#333; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1;">
+                    ${cleanOneLine}
+                </span>
+                <button type="button" onclick="openPadavDetailsModal('${p.id}')" style="background:none; border:none; color:#d84315; font-size:11px; font-weight:bold; text-decoration:underline; cursor:pointer; white-space:nowrap; padding:0;">
+                    Read more
+                </button>
+            </div>
+        `;
+    }
 
-        const icon = L.divIcon({
-            html: `<div style="background:white; border:3px solid ${borderCol}; border-radius:50%; width:${size}px; height:${size}px; display:flex; align-items:center; justify-content:center; font-size:${isPointOnly ? 14 : 17}px; box-shadow:0 3px 8px rgba(0,0,0,0.4);">${emoji}</div>`,
-            className: '',
-            iconSize: [size, size]
-        });
+    const amenities = [
+        p.has_water ? '🚰 पानी' : '',
+        p.has_toilet ? '🚻 शौचालय' : '',
+        p.has_medical ? '💊 मेडिकल' : ''
+    ].filter(Boolean).join(' • ');
 
-        const pendingBadge = isPending
-            ? `<div style="background:#fff3e0; color:#e65100; border:1px solid #ffb74d; padding:3px 6px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">⏳ Admin Approval Pending</div>`
-            : '';
+    let pathTypesArr = p.path_types;
+    if (typeof pathTypesArr === 'string') {
+        try { pathTypesArr = JSON.parse(pathTypesArr); } catch(e) { pathTypesArr = []; }
+    }
+    const pathsHtml = (Array.isArray(pathTypesArr) && pathTypesArr.length > 0)
+        ? `<p style="margin:4px 0; font-size:12px;"><b>मार्ग प्रकार:</b> ${pathTypesArr.join(', ')}</p>`
+        : '';
 
-        const startTag = isStart
-            ? `<div style="background:#2e7d32; color:white; padding:4px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">🚩 आपका प्रारंभिक पड़ाव</div>`
-            : `<button type="button" onclick="setManualStartPadav('${p.id}')" style="width:100%; background:#e8f5e9; color:#1b5e20; border:1px solid #a5d6a7; padding:4px 6px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:6px; cursor:pointer;">🚩 इसे प्रारंभिक पड़ाव (Start) बनाएं</button>`;
+    const facilitySectionHtml = isPointOnly
+        ? `<p style="margin:4px 0; font-size:12px; color:#37474f; background:#eceff1; padding:5px 7px; border-radius:4px;">📍 <b>मार्ग बिंदु / लैंडमार्क</b> (यहाँ भोजन या ठहरने की व्यवस्था नहीं है)</p>`
+        : `
+            <p style="margin:3px 0; font-size:12px;"><b>${safeT('bhojan', 'भोजन')}:</b> ${p.bhojan_type || '-'}</p>
+            <p style="margin:3px 0; font-size:12px;"><b>${safeT('niwas', 'निवास')}:</b> ${p.niwas_type || '-'}</p>
+            <p style="margin:3px 0; font-size:12px; color:#2e7d32;"><b>सुविधाएं:</b> ${amenities || 'सामान्य'}</p>
+        `;
 
-        let descriptionPreviewHtml = '';
-        if (p.description && p.description.trim().length > 0) {
-            const cleanOneLine = p.description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            descriptionPreviewHtml = `
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; background:#fff8e1; border-left:3px solid #ff9800; padding:4px 7px; border-radius:4px; margin:5px 0;">
-                    <span style="font-size:12px; color:#333; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1;">
-                        ${cleanOneLine}
-                    </span>
-                    <button type="button" onclick="openPadavDetailsModal('${p.id}')" style="background:none; border:none; color:#d84315; font-size:11px; font-weight:bold; text-decoration:underline; cursor:pointer; white-space:nowrap; padding:0;">
-                        Read more
-                    </button>
-                </div>
-            `;
-        }
+    const synced = getSyncedNextPadavsForPadav(p, isNarmadaParikrama);
+    const finalNextList = synced.list;
+    const isAutoSuggested = synced.isAuto;
 
-        const amenities = [
-            p.has_water ? '🚰 पानी' : '',
-            p.has_toilet ? '🚻 शौचालय' : '',
-            p.has_medical ? '💊 मेडिकल' : ''
-        ].filter(Boolean).join(' • ');
+    let nextOptionsHtml = '';
+    if (finalNextList.length > 0) {
+        const tatLabelText = (isNarmadaParikrama && p.sub_route) ? ` (${p.sub_route})` : '';
+        const boxTitle = isAutoSuggested
+            ? `➡️ इसी तट${tatLabelText} के अगले पड़ाव:`
+            : (finalNextList.length > 1 ? `➡️ आगे जाने के ${finalNextList.length} रास्ते${tatLabelText}:` : `➡️ आगे जाने का रास्ता${tatLabelText}:`);
 
-        let pathTypesArr = p.path_types;
-        if (typeof pathTypesArr === 'string') {
-            try { pathTypesArr = JSON.parse(pathTypesArr); } catch(e) { pathTypesArr = []; }
-        }
-        const pathsHtml = (Array.isArray(pathTypesArr) && pathTypesArr.length > 0)
-            ? `<p style="margin:4px 0; font-size:12px;"><b>मार्ग प्रकार:</b> ${pathTypesArr.join(', ')}</p>`
-            : '';
-
-        const facilitySectionHtml = isPointOnly
-            ? `<p style="margin:4px 0; font-size:12px; color:#37474f; background:#eceff1; padding:5px 7px; border-radius:4px;">📍 <b>मार्ग बिंदु / लैंडमार्क</b> (यहाँ भोजन या ठहरने की व्यवस्था नहीं है)</p>`
-            : `
-                <p style="margin:3px 0; font-size:12px;"><b>${safeT('bhojan', 'भोजन')}:</b> ${p.bhojan_type || '-'}</p>
-                <p style="margin:3px 0; font-size:12px;"><b>${safeT('niwas', 'निवास')}:</b> ${p.niwas_type || '-'}</p>
-                <p style="margin:3px 0; font-size:12px; color:#2e7d32;"><b>सुविधाएं:</b> ${amenities || 'सामान्य'}</p>
-            `;
-
-        const synced = getSyncedNextPadavsForPadav(p, isNarmadaParikrama);
-        const finalNextList = synced.list;
-        const isAutoSuggested = synced.isAuto;
-
-        let nextOptionsHtml = '';
-        if (finalNextList.length > 0) {
-            const tatLabelText = (isNarmadaParikrama && p.sub_route) ? ` (${p.sub_route})` : '';
-            const boxTitle = isAutoSuggested
-                ? `➡️ इसी तट${tatLabelText} के अगले पड़ाव:`
-                : (finalNextList.length > 1 ? `➡️ आगे जाने के ${finalNextList.length} रास्ते${tatLabelText}:` : `➡️ आगे जाने का रास्ता${tatLabelText}:`);
-
-            nextOptionsHtml = `
-                <div style="background:#f1f8e9; padding:7px; border-radius:6px; margin:7px 0; border-left:3px solid #2e7d32;">
-                    <b style="font-size:11px; color:#2e7d32;">${boxTitle}</b>` +
-                    finalNextList.map((np, idx) => {
-                        const targetP = window.activeYatraPadavs.find(item => String(item.id) === String(np.id));
-                        let targetFacilities = '';
-                        if (targetP) {
-                            if (targetP.category === 'Point') {
-                                targetFacilities = `<div style="font-size:11px; color:#546e7a; margin-top:2px; padding-left:8px;">📍 मार्ग बिंदु (Landmark)</div>`;
-                            } else {
-                                const fList = [
-                                    targetP.bhojan_type && !targetP.bhojan_type.includes('Not') ? `🍛 ${targetP.bhojan_type}` : '',
-                                    targetP.niwas_type && !targetP.niwas_type.includes('No Stay') ? `🛌 ${targetP.niwas_type}` : '',
-                                    targetP.has_water ? '🚰' : '',
-                                    targetP.has_toilet ? '🚻' : '',
-                                    targetP.has_medical ? '💊' : ''
-                                ].filter(Boolean).join(' • ');
-                                targetFacilities = `<div style="font-size:11px; color:#333; margin-top:2px; padding-left:8px;">सुविधा: ${fList || 'सामान्य'}</div>`;
-                            }
+        nextOptionsHtml = `
+            <div style="background:#f1f8e9; padding:7px; border-radius:6px; margin:7px 0; border-left:3px solid #2e7d32;">
+                <b style="font-size:11px; color:#2e7d32;">${boxTitle}</b>` +
+                finalNextList.map((np, idx) => {
+                    const targetP = window.activeYatraPadavs.find(item => String(item.id) === String(np.id));
+                    let targetFacilities = '';
+                    if (targetP) {
+                        if (targetP.category === 'Point') {
+                            targetFacilities = `<div style="font-size:11px; color:#546e7a; margin-top:2px; padding-left:8px;">📍 मार्ग बिंदु (Landmark)</div>`;
+                        } else {
+                            const fList = [
+                                targetP.bhojan_type && !targetP.bhojan_type.includes('Not') ? `🍛 ${targetP.bhojan_type}` : '',
+                                targetP.niwas_type && !targetP.niwas_type.includes('No Stay') ? `🛌 ${targetP.niwas_type}` : '',
+                                targetP.has_water ? '🚰' : '',
+                                targetP.has_toilet ? '🚻' : '',
+                                targetP.has_medical ? '💊' : ''
+                            ].filter(Boolean).join(' • ');
+                            targetFacilities = `<div style="font-size:11px; color:#333; margin-top:2px; padding-left:8px;">सुविधा: ${fList || 'सामान्य'}</div>`;
                         }
+                    }
 
-                        const resolvedKm = targetP ? getResolvedPathKmSync(p, targetP, np.km, idx) : (np.km || null);
-                        const kmSpanId = targetP ? `km_badge_${p.id}_${targetP.id}_${idx}` : '';
-                        const kmLabel = resolvedKm ? `${resolvedKm} km` : 'मार्ग पर';
+                    const resolvedKm = targetP ? getResolvedPathKmSync(p, targetP, np.km, idx) : (np.km || null);
+                    const kmSpanId = targetP ? `km_badge_${p.id}_${targetP.id}_${idx}` : '';
+                    const kmLabel = resolvedKm ? `${resolvedKm} km` : 'मार्ग पर';
 
-                        const routeTag = finalNextList.length > 1 ? `<span style="font-size:10px; background:#e8f5e9; color:#1b5e20; padding:1px 4px; border-radius:3px; margin-right:3px;">मार्ग ${idx + 1}</span>` : '• ';
+                    const routeTag = finalNextList.length > 1 ? `<span style="font-size:10px; background:#e8f5e9; color:#1b5e20; padding:1px 4px; border-radius:3px; margin-right:3px;">मार्ग ${idx + 1}</span>` : '• ';
 
-                        return `
-                            <div style="font-size:12px; margin-top:5px; padding-top:4px; border-top:1px dashed #c5e1a5;">
-                                ${routeTag}<span onclick="focusOnPadav('${np.id}')" style="color:#d84315; text-decoration:underline; cursor:pointer; font-weight:bold;">
-                                    ${np.name}
-                                </span> 
-                                <span style="color:#1b5e20; font-weight:bold;">(${np.path || ''} • <span id="${kmSpanId}">${kmLabel}</span>)</span>
-                                ${targetFacilities}
-                            </div>
-                        `;
-                    }).join('') + 
-                `</div>`;
-        }
+                    return `
+                        <div style="font-size:12px; margin-top:5px; padding-top:4px; border-top:1px dashed #c5e1a5;">
+                            ${routeTag}<span onclick="focusOnPadav('${np.id}')" style="color:#d84315; text-decoration:underline; cursor:pointer; font-weight:bold;">
+                                ${np.name}
+                            </span> 
+                            <span style="color:#1b5e20; font-weight:bold;">(${np.path || ''} • <span id="${kmSpanId}">${kmLabel}</span>)</span>
+                            ${targetFacilities}
+                        </div>
+                    `;
+                }).join('') + 
+            `</div>`;
+    }
 
-        let actionBtnsHtml = '';
-        if (adminMode) {
-            actionBtnsHtml = `
-                <div style="display:flex; gap:6px; margin-top:8px; border-top:1px dashed #ccc; padding-top:8px;">
-                    <button onclick="openEditPadavModal('${p.id}')" style="flex:1; background:#ffc107; color:#000; border:none; padding:6px; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer;">✏️ Edit</button>
-                    <button onclick="deletePadav('${p.id}')" style="flex:1; background:#dc3545; color:#fff; border:none; padding:6px; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer;">🗑️ Delete</button>
-                </div>
-            `;
-        } else if (isLoggedInUser) {
-            actionBtnsHtml = `
-                <div style="margin-top:8px; border-top:1px dashed #ccc; padding-top:8px;">
-                    <button onclick="openEditPadavModal('${p.id}')" style="width:100%; background:#ffc107; color:#000; border:none; padding:6px; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer;">✏️ जानकारी सुधारें (Edit)</button>
-                </div>
-            `;
-        }
+    let actionBtnsHtml = '';
+    if (adminMode) {
+        actionBtnsHtml = `
+            <div style="display:flex; gap:6px; margin-top:8px; border-top:1px dashed #ccc; padding-top:8px;">
+                <button onclick="openEditPadavModal('${p.id}')" style="flex:1; background:#ffc107; color:#000; border:none; padding:6px; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer;">✏️ Edit</button>
+                <button onclick="deletePadav('${p.id}')" style="flex:1; background:#dc3545; color:#fff; border:none; padding:6px; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer;">🗑️ Delete</button>
+            </div>
+        `;
+    } else if (isLoggedInUser) {
+        actionBtnsHtml = `
+            <div style="margin-top:8px; border-top:1px dashed #ccc; padding-top:8px;">
+                <button onclick="openEditPadavModal('${p.id}')" style="width:100%; background:#ffc107; color:#000; border:none; padding:6px; border-radius:4px; font-size:12px; font-weight:bold; cursor:pointer;">✏️ जानकारी सुधारें (Edit)</button>
+            </div>
+        `;
+    }
 
-        const visitedBtnHtml = window.ParikramaVisited
-            ? window.ParikramaVisited.getActionButtonHtml(p.id)
-            : '';
+    const visitedBtnHtml = window.ParikramaVisited
+        ? window.ParikramaVisited.getActionButtonHtml(p.id)
+        : '';
 
-        const popupHtml = `
+    return {
+        html: `
             <div style="min-width:225px; max-width:265px; font-family:sans-serif;">
                 ${pendingBadge}
                 ${startTag}
@@ -2192,50 +2161,143 @@ function renderIsolatedPadavs(list) {
                 <a href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}" target="_blank" style="display:block; text-align:center; background:#1976d2; color:white; padding:6px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:bold; margin-top:8px;">🧭 Google Maps से दिशा देखें</a>
                 ${actionBtnsHtml}
             </div>
-        `;
+        `,
+        nextList: finalNextList
+    };
+}
 
-        const marker = L.marker([p.lat, p.lng], { icon }).bindPopup(popupHtml);
+function createSinglePadavMarker(p) {
+    const isStart = window.selectedStartPadav && String(window.selectedStartPadav.id) === String(p.id);
+    const isPointOnly = (p.category === 'Point');
+    const isPending = (p.status === 'pending');
 
-        marker.on('click', () => {
-            if (String(window.focusedOriginPadavId) !== String(p.id)) {
-                window.focusedOriginPadavId = p.id;
-                drawAutoPadavConnectingLines(visiblePadavs);
+    const emoji = isStart ? '🚩' : (
+        p.category === 'Mandir' ? '🛕' :
+        (p.category === 'Annakshetra' ? '🍛' :
+        (p.category === 'Medical' ? '🏥' :
+        (isPointOnly ? '📍' : '🛌')))
+    );
+    const borderCol = isStart ? '#2e7d32' : (isPending ? '#ff9800' : (isPointOnly ? '#546e7a' : (window.activeYatra?.theme_color || '#d84315')));
+    const size = isStart ? 38 : (isPointOnly ? 26 : 30);
+
+    const icon = L.divIcon({
+        html: `<div style="background:white; border:3px solid ${borderCol}; border-radius:50%; width:${size}px; height:${size}px; display:flex; align-items:center; justify-content:center; font-size:${isPointOnly ? 14 : 17}px; box-shadow:0 3px 8px rgba(0,0,0,0.4);">${emoji}</div>`,
+        className: '',
+        iconSize: [size, size]
+    });
+
+    const marker = L.marker([p.lat, p.lng], { icon });
+    marker.bindPopup(() => buildPadavPopupHtmlOnDemand(p).html);
+
+    marker.on('click', () => {
+        if (String(window.focusedOriginPadavId) !== String(p.id)) {
+            window.focusedOriginPadavId = p.id;
+            drawAutoPadavConnectingLines(window.filteredPadavsPool);
+        }
+    });
+
+    marker.on('popupopen', () => {
+        const built = buildPadavPopupHtmlOnDemand(p);
+        marker.setPopupContent(built.html);
+        built.nextList.forEach((np, idx) => {
+            const targetP = window.activeYatraPadavs.find(item => String(item.id) === String(np.id));
+            if (targetP) {
+                fetchRealRoadKmAsync(p, targetP, idx);
             }
         });
+    });
 
-        marker.on('popupopen', () => {
-            finalNextList.forEach((np, idx) => {
-                const targetP = window.activeYatraPadavs.find(item => String(item.id) === String(np.id));
-                if (targetP) {
-                    fetchRealRoadKmAsync(p, targetP, idx);
-                }
-            });
-        });
+    return marker;
+}
 
-        window.padavMarkersMap[p.id] = marker;
+// =========================================================
+// VIEWPORT VIRTUALIZATION: MOBILE PAR SIRF VISIBLE SCREEN KE MARKERS RENDER KAREIN
+// =========================================================
+function renderViewportPadavMarkers(forceRebuild = false) {
+    if (!window.padavLayer || !window.map) return;
 
-        if (window.ParikramaVisited) {
-            window.ParikramaVisited.attachToMarker(window.padavLayer, marker, p);
-        } else {
-            marker.addTo(window.padavLayer);
+    const list = window.filteredPadavsPool || [];
+    const bounds = window.map.getBounds().pad(0.35);
+    const zoom = window.map.getZoom();
+
+    if (forceRebuild) {
+        window.padavLayer.clearLayers();
+        window.padavMarkersMap = {};
+        if (window.ParikramaVisited) window.ParikramaVisited.clearRegistry();
+    }
+
+    const startId = window.selectedStartPadav ? String(window.selectedStartPadav.id) : null;
+    const focusedId = window.focusedOriginPadavId ? String(window.focusedOriginPadavId) : null;
+
+    // Max markers cap on low zoom so mobile browser never lags even with 1500+ padavs
+    const maxMarkersAllowed = zoom >= 12 ? 220 : (zoom >= 10 ? 130 : 75);
+    let renderedCount = 0;
+    const neededIds = new Set();
+
+    for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p.lat || !p.lng) continue;
+
+        const pidStr = String(p.id);
+        const isPriority = (pidStr === startId || pidStr === focusedId);
+
+        if (!isPriority) {
+            if (!bounds.contains([p.lat, p.lng])) continue;
+            if (zoom < 11 && p.category === 'Point') continue;
+            if (renderedCount >= maxMarkersAllowed) continue;
+        }
+
+        neededIds.add(pidStr);
+        renderedCount++;
+
+        if (!window.padavMarkersMap[p.id]) {
+            const marker = createSinglePadavMarker(p);
+            window.padavMarkersMap[p.id] = marker;
+            if (window.ParikramaVisited) {
+                window.ParikramaVisited.attachToMarker(window.padavLayer, marker, p);
+            } else {
+                marker.addTo(window.padavLayer);
+            }
+        }
+    }
+
+    // Jo markers ab screen se bahar ja chuke hain unhe DOM se halka karein
+    Object.keys(window.padavMarkersMap).forEach(idKey => {
+        if (!neededIds.has(String(idKey))) {
+            const m = window.padavMarkersMap[idKey];
+            if (m && window.padavLayer.hasLayer(m)) {
+                window.padavLayer.removeLayer(m);
+            }
+            delete window.padavMarkersMap[idKey];
         }
     });
 }
 
+function renderIsolatedPadavs(list, forceRebuild = true) {
+    if (!window.padavLayer || !Array.isArray(list)) return;
+
+    const adminMode = isUserAdminOrMod();
+    window.filteredPadavsPool = adminMode
+        ? list
+        : list.filter(p => !window.passedPadavIds.has(p.id) && !window.abandonedBranchIds.has(p.id));
+
+    drawAutoPadavConnectingLines(window.filteredPadavsPool);
+    renderViewportPadavMarkers(forceRebuild);
+}
+
 function focusOnPadav(padavId) {
     const targetPadav = window.activeYatraPadavs.find(p => String(p.id) === String(padavId));
-    const targetMarker = window.padavMarkersMap[padavId];
     if (targetPadav && window.map) {
         window.focusedOriginPadavId = targetPadav.id;
+        window.map.setView([targetPadav.lat, targetPadav.lng], 13);
         applyMapFilters();
-        window.map.flyTo([targetPadav.lat, targetPadav.lng], 13);
-        const refreshedMarker = window.padavMarkersMap[padavId] || targetMarker;
-        if (refreshedMarker) {
-            if (!window.padavLayer.hasLayer(refreshedMarker)) {
-                refreshedMarker.addTo(window.padavLayer);
-            }
-            refreshedMarker.openPopup();
+        let refreshedMarker = window.padavMarkersMap[padavId];
+        if (!refreshedMarker) {
+            refreshedMarker = createSinglePadavMarker(targetPadav);
+            window.padavMarkersMap[padavId] = refreshedMarker;
+            refreshedMarker.addTo(window.padavLayer);
         }
+        refreshedMarker.openPopup();
     }
 }
 
@@ -2247,7 +2309,7 @@ function applyMapFilters() {
         (subVal === 'all' || p.sub_route === subVal) &&
         (catVal === 'all' || p.category === catVal)
     );
-    renderIsolatedPadavs(filtered);
+    renderIsolatedPadavs(filtered, true);
 }
 
 // =========================================================
@@ -2394,7 +2456,9 @@ async function saveManualDrawnRoute() {
         invalidateCustomRouteCaches();
 
         if (window.ParikramaOffline) {
-            window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+            setTimeout(() => {
+                window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+            }, 500);
         }
 
         renderCustomRoutesOnMap();
@@ -2418,7 +2482,9 @@ async function saveManualDrawnRoute() {
     invalidateCustomRouteCaches();
 
     if (window.ParikramaOffline) {
-        window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+        setTimeout(() => {
+            window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+        }, 500);
     }
 
     renderCustomRoutesOnMap();
@@ -2654,7 +2720,9 @@ async function saveGpsFollowedRoute() {
     invalidateCustomRouteCaches();
 
     if (window.ParikramaOffline) {
-        window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+        setTimeout(() => {
+            window.ParikramaOffline.saveYatraOfflinePack(window.activeYatra, window.activeYatraPadavs, window.activeCustomRoutes);
+        }, 500);
     }
 
     renderCustomRoutesOnMap();
