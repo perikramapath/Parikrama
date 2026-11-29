@@ -93,6 +93,72 @@ async function fetchDiaryMetaForPath(pathname) {
   }
 }
 
+async function fetchYatraGuideMeta(slug) {
+  if (!slug) return null;
+  try {
+    const resp = await fetch(
+      `${SUPABASE_URL}/rest/v1/yatras?select=name,name_hi,state,total_distance_km,about_html&slug=eq.${encodeURIComponent(slug)}&limit=1`,
+      {
+        headers: {
+          "apikey": SUPABASE_ANON_KEY,
+          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
+        }
+      }
+    );
+    if (!resp.ok) return null;
+    const rows = await resp.json();
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+
+    const y = rows[0];
+    const displayTitle = y.name_hi ? `${y.name_hi} (${y.name})` : y.name;
+    const title = `🚩 ${displayTitle} — संपूर्ण मार्गदर्शिका, नियम व आश्रम सूची`;
+    const plainAbout = (y.about_html || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const description = plainAbout.slice(0, 160) ||
+      `${displayTitle} (${y.state || "भारत"}, ${y.total_distance_km || ""} km) के लाइव GPS रूट, आश्रम, सदाव्रत भोजन और नियमों की संपूर्ण जानकारी।`;
+
+    return { title, description };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function serveYatraGuideDirectly(request, env) {
+  const url = new URL(request.url);
+  const slug = url.searchParams.get("slug") || "";
+
+  // Clean URL /yatra-guide se fetch karein taaki Cloudflare 308 redirect loop na bane
+  let assetRes = await env.ASSETS.fetch(new Request(`${url.origin}/yatra-guide`, { method: "GET" }));
+  if (assetRes.status >= 300 && assetRes.status < 400 && assetRes.headers.get("Location")) {
+    const locUrl = new URL(assetRes.headers.get("Location"), url.origin);
+    assetRes = await env.ASSETS.fetch(new Request(locUrl.toString(), { method: "GET" }));
+  }
+
+  let html = await assetRes.text();
+  if (!html || html.trim().length === 0) {
+    return env.ASSETS.fetch(new Request(`${url.origin}/yatra-guide`, { method: "GET" }));
+  }
+
+  const meta = await fetchYatraGuideMeta(slug);
+  if (meta) {
+    html = html
+      .replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtmlAttr(meta.title)} | Parikramapath.in</title>`)
+      .replace(/<meta name="description" content="[^"]*">/i, `<meta name="description" content="${escapeHtmlAttr(meta.description)}">`)
+      .replace(/<meta property="og:title" content="[^"]*">/i, `<meta property="og:title" content="${escapeHtmlAttr(meta.title)}">`)
+      .replace(/<meta property="og:description" content="[^"]*">/i, `<meta property="og:description" content="${escapeHtmlAttr(meta.description)}">`);
+  }
+
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-cache"
+    }
+  });
+}
+
 async function serveIndexWithDynamicOg(request, env, ogOverride = null) {
   const url = new URL(request.url);
   // Root "/" se fetch karein taaki Cloudflare Assets /index.html -> / par 307 empty redirect na de
@@ -148,7 +214,7 @@ export default {
     const url = new URL(request.url);
     const pathnameLower = url.pathname.toLowerCase();
 
-    // 1. Automatic Dynamic /sitemap.xml
+    // 1. Automatic Dynamic /sitemap.xml (Clean URLs without .html redirect)
     if (url.pathname === "/sitemap.xml") {
       const fallbackSlugs = [
         "narmada-parikrama",
@@ -188,7 +254,7 @@ export default {
                 ? y.created_at.split("T")[0]
                 : new Date().toISOString().split("T")[0];
               return `  <url>
-    <loc>https://parikramapath.in/yatra-guide.html?slug=${encodeURIComponent(y.slug)}</loc>
+    <loc>https://parikramapath.in/yatra-guide?slug=${encodeURIComponent(y.slug)}</loc>
     <lastmod>${lastMod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
@@ -202,7 +268,7 @@ export default {
         const today = new Date().toISOString().split("T")[0];
         yatraXmlEntries = fallbackSlugs
           .map(slug => `  <url>
-    <loc>https://parikramapath.in/yatra-guide.html?slug=${slug}</loc>
+    <loc>https://parikramapath.in/yatra-guide?slug=${slug}</loc>
     <lastmod>${today}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
@@ -269,18 +335,23 @@ ${allEntries}
       });
     }
 
-    // 2. Clean BlogPost routes (/diary/<user>/<yatra>/<day>) -> dynamic OG + index.html
+    // 2. Yatra Guide (/yatra-guide ya /yatra-guide.html) -> Seedha 200 OK serve karein (No 308 ERR_FAILED)
+    if ((pathnameLower === "/yatra-guide" || pathnameLower === "/yatra-guide.html") && env && env.ASSETS) {
+      return serveYatraGuideDirectly(request, env);
+    }
+
+    // 3. Clean BlogPost routes (/diary/<user>/<yatra>/<day>) -> dynamic OG + index.html
     if (pathnameLower.startsWith("/diary/") && env && env.ASSETS) {
       const diaryMeta = await fetchDiaryMetaForPath(url.pathname);
       return serveIndexWithDynamicOg(request, env, diaryMeta);
     }
 
-    // 3. Root / Home -> serve index.html with icon-512.png
+    // 4. Root / Home -> serve index.html with icon-512.png
     if ((url.pathname === "/" || pathnameLower === "/index.html") && env && env.ASSETS) {
       return serveIndexWithDynamicOg(request, env, null);
     }
 
-    // 4. Baaki sabhi files normal serve karein
+    // 5. Baaki sabhi files normal serve karein
     if (env && env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
