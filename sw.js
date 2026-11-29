@@ -1,4 +1,4 @@
-const CACHE_NAME = 'parikramapath-v18';
+const CACHE_NAME = 'parikramapath-v19';
 const TILE_CACHE = 'parikrama-map-tiles-v1';
 
 const APP_ASSETS = [
@@ -94,16 +94,28 @@ self.addEventListener('fetch', event => {
   }
 
   // 3. HTML Navigation Requests (/yatra-guide.html, /yatra-guide, /, etc.)
-  // Cloudflare 308 redirect (yatra-guide.html -> yatra-guide) se mobile par ERR_FAILED bachane ke liye
+  // Clean non-redirected Response लौटाएं ताकि Chrome में redirected response पर ERR_FAILED न आए
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request.url, { redirect: 'follow' })
-        .then(networkRes => {
-          if (networkRes && networkRes.status === 200) {
-            const copy = networkRes.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(event.request.url, copy));
+        .then(async networkRes => {
+          if (networkRes && networkRes.ok) {
+            const bodyText = await networkRes.text();
+            const cleanRes = new Response(bodyText, {
+              status: 200,
+              statusText: 'OK',
+              headers: { 'Content-Type': 'text/html; charset=utf-8' }
+            });
+            const cacheCopy = cleanRes.clone();
+            caches.open(CACHE_NAME).then(cache => {
+              cache.put(event.request.url, cacheCopy);
+              if (url.pathname.includes('yatra-guide')) {
+                cache.put('/yatra-guide.html', cleanRes.clone());
+              }
+            });
+            return cleanRes;
           }
-          return networkRes;
+          throw new Error('Bad status');
         })
         .catch(async () => {
           const cache = await caches.open(CACHE_NAME);
