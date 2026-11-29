@@ -1,4 +1,4 @@
-const CACHE_NAME = 'parikramapath-v17';
+const CACHE_NAME = 'parikramapath-v18';
 const TILE_CACHE = 'parikrama-map-tiles-v1';
 
 const APP_ASSETS = [
@@ -93,7 +93,30 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // 3. App HTML / JS / CSS & CDN Libraries: Stale-While-Revalidate
+  // 3. HTML Navigation Requests (/yatra-guide.html, /yatra-guide, /, etc.)
+  // Cloudflare 308 redirect (yatra-guide.html -> yatra-guide) se mobile par ERR_FAILED bachane ke liye
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request.url, { redirect: 'follow' })
+        .then(networkRes => {
+          if (networkRes && networkRes.status === 200) {
+            const copy = networkRes.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(event.request.url, copy));
+          }
+          return networkRes;
+        })
+        .catch(async () => {
+          const cache = await caches.open(CACHE_NAME);
+          if (url.pathname.includes('yatra-guide')) {
+            return (await cache.match('/yatra-guide.html')) || (await cache.match('/index.html'));
+          }
+          return (await cache.match('/index.html')) || new Response('Offline', { status: 503 });
+        })
+    );
+    return;
+  }
+
+  // 4. App JS / CSS & CDN Libraries: Stale-While-Revalidate
   // Pehle purane cache se 0.1 sec me turant khulega, aur background me sirf updated file refresh hogi
   const isLocalAsset = (url.origin === self.location.origin);
   const isTrustedCdn = url.hostname.includes('unpkg.com') ||
@@ -120,9 +143,6 @@ self.addEventListener('fetch', event => {
 
           return networkFetchPromise.then(netRes => {
             if (netRes) return netRes;
-            if (event.request.mode === 'navigate') {
-              return cache.match('/index.html');
-            }
             return new Response('Offline', { status: 503 });
           });
         })
