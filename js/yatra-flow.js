@@ -103,7 +103,7 @@ function renderYatraCards(list) {
             </div>
             <div style="display:flex; gap:8px; margin-top:10px; border-top:1px solid #eee; padding-top:8px;">
                 <button onclick="openStartPointGate('${y.id}')" style="flex:1; background:${y.theme_color}; color:white; border:none; padding:7px; border-radius:6px; font-weight:bold; cursor:pointer; font-size:12px;">🚩 यात्रा शुरू करें</button>
-                <a href="/yatra-guide.html?slug=${y.slug}" style="flex:1; text-align:center; background:#fff3e0; color:#d84315; text-decoration:none; padding:7px; border-radius:6px; font-weight:bold; font-size:12px;">📖 नियम व जानकारी</a>
+                <a href="/yatra-guide?slug=${encodeURIComponent(y.slug)}" style="flex:1; text-align:center; background:#fff3e0; color:#d84315; text-decoration:none; padding:7px; border-radius:6px; font-weight:bold; font-size:12px;">📖 नियम व जानकारी</a>
             </div>
         `;
         grid.appendChild(card);
@@ -208,18 +208,27 @@ function renderStartPointDropdown(list) {
         onStartPointSelected('custom');
         return;
     }
-    list.forEach(p => {
+
+    const frag = document.createDocumentFragment();
+    const limit = Math.min(list.length, 300);
+    for (let i = 0; i < limit; i++) {
+        const p = list[i];
         const opt = document.createElement('option');
         opt.value = p.id;
-        opt.innerText = `📍 ${p.name} (${p.sub_route || 'Main'})`;
-        dropdown.appendChild(opt);
-    });
+        opt.textContent = `📍 ${p.name} (${p.sub_route || 'Main'})`;
+        frag.appendChild(opt);
+    }
+    dropdown.appendChild(frag);
 }
 
 function filterStartPointOptions() {
-    const q = document.getElementById('startPointSearch').value.toLowerCase();
+    const q = document.getElementById('startPointSearch').value.toLowerCase().trim();
+    if (!q) {
+        renderStartPointDropdown(window.yatraPadavsForSelection);
+        return;
+    }
     const filtered = window.yatraPadavsForSelection.filter(p =>
-        p.name.toLowerCase().includes(q) || (p.sub_route && p.sub_route.toLowerCase().includes(q))
+        (p.name && p.name.toLowerCase().includes(q)) || (p.sub_route && p.sub_route.toLowerCase().includes(q))
     );
     renderStartPointDropdown(filtered);
 }
@@ -303,7 +312,7 @@ function openStartPointChanger() {
 
 function openYatraSeoPage() {
     if (window.activeYatra) {
-        window.open(`/yatra-guide.html?slug=${window.activeYatra.slug}`, '_blank');
+        window.open(`/yatra-guide?slug=${encodeURIComponent(window.activeYatra.slug)}`, '_blank');
     }
 }
 
