@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION, PAGDANDI ROUTING & CUSTOM ROUTE EDIT/DELETE
+// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION, PAGDANDI/SATELLITE LAYERS & CUSTOM ROUTE EDIT/DELETE
 // =========================================================
 
 window.map = null;
@@ -1288,7 +1288,7 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
 }
 
 // =========================================================
-// MY CURRENT LOCATION + ONE-TAP PAGDANDI / TRAIL MAP TOGGLE BUTTONS
+// MY CURRENT LOCATION + ONE-TAP PAGDANDI / SATELLITE MAP TOGGLE BUTTONS
 // =========================================================
 function updateMyBlueLocationDot(lat, lng, flyToLocation = false) {
     window.yatriLiveCoords = { lat, lng };
@@ -1315,35 +1315,42 @@ function updateMyBlueLocationDot(lat, lng, flyToLocation = false) {
 }
 
 window.togglePagdandiTrailMapLayer = function() {
-    if (!window.map || !window._osmBaseTileLayer || !window._topoTrailTileLayer) return;
+    if (!window.map || !window._osmBaseTileLayer || !window._satelliteHybridGroup || !window._cyclOsmTrailTileLayer) return;
     const btn = document.getElementById('btnTogglePagdandiMap');
 
-    window._isTrailMapActive = !window._isTrailMapActive;
-    if (window._isTrailMapActive) {
-        if (window.map.hasLayer(window._osmBaseTileLayer)) {
-            window.map.removeLayer(window._osmBaseTileLayer);
-        }
-        if (!window.map.hasLayer(window._topoTrailTileLayer)) {
-            window._topoTrailTileLayer.addTo(window.map);
-        }
+    // 3-Mode Cycle: 0 = Normal OSM -> 1 = Satellite + Labels (Google Earth jaisa har chhota rasta) -> 2 = CyclOSM Pagdandi Map
+    window._mapModeIndex = ((window._mapModeIndex || 0) + 1) % 3;
+
+    window.map.removeLayer(window._osmBaseTileLayer);
+    window.map.removeLayer(window._satelliteHybridGroup);
+    window.map.removeLayer(window._cyclOsmTrailTileLayer);
+
+    if (window._mapModeIndex === 1) {
+        window._satelliteHybridGroup.addTo(window.map);
         if (btn) {
+            btn.innerText = '🛰️';
+            btn.style.background = '#1565c0';
+            btn.style.color = '#ffffff';
+            btn.style.borderColor = '#ffffff';
+            btn.title = 'सैटेलाइट व्यू चालू है (हर कच्चा रास्ता व पगडंडी साफ़ दिखेगी)';
+        }
+    } else if (window._mapModeIndex === 2) {
+        window._cyclOsmTrailTileLayer.addTo(window.map);
+        if (btn) {
+            btn.innerText = '🥾';
             btn.style.background = '#2e7d32';
             btn.style.color = '#ffffff';
             btn.style.borderColor = '#ffffff';
-            btn.title = 'सामान्य नक्शा (OSM) पर वापस जाएं';
+            btn.title = 'पगडंडी व छोटे रास्ते (Trail Map) चालू है';
         }
     } else {
-        if (window.map.hasLayer(window._topoTrailTileLayer)) {
-            window.map.removeLayer(window._topoTrailTileLayer);
-        }
-        if (!window.map.hasLayer(window._osmBaseTileLayer)) {
-            window._osmBaseTileLayer.addTo(window.map);
-        }
+        window._osmBaseTileLayer.addTo(window.map);
         if (btn) {
+            btn.innerText = '🛰️';
             btn.style.background = '#ffffff';
             btn.style.color = '#2e7d32';
             btn.style.borderColor = '#2e7d32';
-            btn.title = 'पगडंडी व छोटे रास्ते (Trail Map) दिखाएं';
+            btn.title = 'सैटेलाइट व पगडंडी व्यू (छोटे रास्ते देखने के लिए दबाएं)';
         }
     }
 };
@@ -1387,8 +1394,8 @@ function injectLocateMeButtonOnMap() {
         const trailBtn = document.createElement('button');
         trailBtn.id = 'btnTogglePagdandiMap';
         trailBtn.type = 'button';
-        trailBtn.title = 'पगडंडी व छोटे रास्ते (Trail Map) दिखाएं';
-        trailBtn.innerText = '🥾';
+        trailBtn.title = 'सैटेलाइट व पगडंडी व्यू (छोटे रास्ते देखने के लिए दबाएं)';
+        trailBtn.innerText = '🛰️';
         trailBtn.style.cssText = 'position:fixed; bottom:168px; right:10px; z-index:9998; width:42px; height:42px; border-radius:50%; background:#ffffff; color:#2e7d32; border:2px solid #2e7d32; font-size:19px; display:flex; align-items:center; justify-content:center; box-shadow:0 3px 10px rgba(0,0,0,0.35); cursor:pointer;';
         trailBtn.onclick = window.togglePagdandiTrailMapLayer;
         document.body.appendChild(trailBtn);
@@ -1788,16 +1795,28 @@ async function initAndLoadIsolatedMap() {
             attribution: '© OpenStreetMap | Parikramapath'
         });
 
-        window._topoTrailTileLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-            maxZoom: 17,
-            attribution: '© OpenTopoMap (पगडंडी व छोटे रास्ते) | Parikramapath'
+        // Satellite + Gaon/Nadi Labels (Google Maps Satellite jaisa har chhota kachcha rasta aur pagdandi dikhane ke liye)
+        const esriSatellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19,
+            attribution: '© Esri Satellite | Parikramapath'
+        });
+        const esriLabels = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19
+        });
+        window._satelliteHybridGroup = L.layerGroup([esriSatellite, esriLabels]);
+
+        // CyclOSM + OpenTopoMap (Pagdandi, Footpath aur Gaon ke chhote raste)
+        window._cyclOsmTrailTileLayer = L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© CyclOSM / OpenStreetMap (पगडंडी व छोटे रास्ते) | Parikramapath'
         });
 
         window._osmBaseTileLayer.addTo(window.map);
         L.control.layers(
             {
                 '🗺️ सामान्य नक्शा (OSM)': window._osmBaseTileLayer,
-                '🥾 पगडंडी व छोटे रास्ते (Topo)': window._topoTrailTileLayer
+                '🛰️ सैटेलाइट + छोटे रास्ते (Satellite)': window._satelliteHybridGroup,
+                '🥾 पगडंडी व छोटे रास्ते (Trail)': window._cyclOsmTrailTileLayer
             },
             null,
             { position: 'bottomright' }
@@ -2096,7 +2115,6 @@ async function drawAutoPadavConnectingLines(visibleList) {
             dashArray: '5, 9'
         };
 
-        // 3. Faisla: Jo chhota hai wah mukhya dikhayein; agar custom route dur se hai to DONO dikhayein!
         if (customTotalKm !== null && directRoadKm !== null) {
             const isDirectClearlyShorter = (directRoadKm + 0.3) < customTotalKm;
             const isCustomClearlyShorter = (customTotalKm + 0.3) < directRoadKm;
