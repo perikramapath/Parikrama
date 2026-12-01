@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION & SMART CUSTOM ROUTE PRIORITY
+// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION & SHORTEST-FIRST + DUAL CUSTOM ROUTE
 // =========================================================
 
 window.map = null;
@@ -527,7 +527,7 @@ window.searchQuickAddPadavLocation = async function() {
 
 // =========================================================
 // FAST BOUNDING-BOX & CACHED BIDIRECTIONAL CUSTOM ROUTE + HYBRID ROAD CONNECTOR
-// (Kahi se bhi custom route connect ho to seedha custom route + bacha hua road dikhaye)
+// (Short route hamesha pehle dikhega; agar custom route dur se hai to dono dikhenge)
 // =========================================================
 function getAllCustomRoutePolylines() {
     const routes = window.activeCustomRoutes || [];
@@ -638,10 +638,10 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return null;
     }
 
-    // 1500m (1.5 km) tak kisi bhi custom route ke paas padav ho to wah seedha custom route se jud jayega
     const snapToleranceMeters = 1500;
     let bestFullMeters = Infinity;
     let bestFullCoords = null;
+    let bestFullName = '';
 
     // 1. Single custom route mein dono padav (A->B aur B->A dono dishaon me)
     for (const polyItem of polylines) {
@@ -654,6 +654,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
             const totalMeters = segMeters + (nearStart.distMeters > 40 ? nearStart.distMeters : 0) + (nearEnd.distMeters > 40 ? nearEnd.distMeters : 0);
             if (totalMeters > 10 && totalMeters < bestFullMeters) {
                 bestFullMeters = totalMeters;
+                bestFullName = polyItem.route?.route_name || 'कस्टम मार्ग';
                 bestFullCoords = [
                     [lat1, lng1],
                     ...slicePolylineCoords(polyItem.coords, nearStart.index, nearEnd.index),
@@ -666,6 +667,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     if (bestFullMeters < Infinity) {
         const res = {
             mode: 'full',
+            routeName: bestFullName,
             customKm: parseFloat((bestFullMeters / 1000).toFixed(1)),
             customCoords: bestFullCoords
         };
@@ -715,6 +717,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
                 const combined = distA + distB + bestJunctionDist + (startOnA.distMeters > 40 ? startOnA.distMeters : 0) + (endOnB.distMeters > 40 ? endOnB.distMeters : 0);
                 if (combined > 10 && combined < bestFullMeters) {
                     bestFullMeters = combined;
+                    bestFullName = polyA.route?.route_name || polyB.route?.route_name || 'कस्टम मार्ग';
                     bestFullCoords = [
                         [lat1, lng1],
                         ...slicePolylineCoords(rA, startOnA.index, jIdxA),
@@ -729,6 +732,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     if (bestFullMeters < Infinity) {
         const res = {
             mode: 'full',
+            routeName: bestFullName,
             customKm: parseFloat((bestFullMeters / 1000).toFixed(1)),
             customCoords: bestFullCoords
         };
@@ -736,7 +740,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return res;
     }
 
-    // 3. PARTIAL HYBRID: Kahi se bhi custom route connect ho (Start se custom route + aage road, YA road se custom route + Target tak)
+    // 3. PARTIAL HYBRID: Kahi se bhi custom route connect ho
     let bestPartial = null;
     let bestHeuristicMeters = Infinity;
     const directSpanMeters = getDistanceInMeters(lat1, lng1, lat2, lng2);
@@ -763,6 +767,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
                     bestHeuristicMeters = heuristic;
                     bestPartial = {
                         mode: 'partial_from_start',
+                        routeName: polyItem.route?.route_name || 'कस्टम मार्ग',
                         customKm: parseFloat((customSegMeters / 1000).toFixed(1)),
                         customCoords: [[lat1, lng1], ...slicePolylineCoords(coords, nearStart.index, exitIdx)],
                         roadFrom: exitPt,
@@ -789,6 +794,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
                     bestHeuristicMeters = heuristic;
                     bestPartial = {
                         mode: 'partial_to_end',
+                        routeName: polyItem.route?.route_name || 'कस्टम मार्ग',
                         customKm: parseFloat((customSegMeters / 1000).toFixed(1)),
                         customCoords: [...slicePolylineCoords(coords, entryIdx, nearEnd.index), [lat2, lng2]],
                         roadFrom: [lat1, lng1],
@@ -837,6 +843,7 @@ function getRemainingCustomRouteKmFromLiveGps(uLat, uLng, targetPadav) {
     return getOfflineEstimatedPathKm(uLat, uLng, lat2, lng2);
 }
 
+// Dono (Direct Road KM aur Custom Route KM) nikal kar sabse chhota rasta pehle dein
 function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     if (!fromPadav || !toPadav) return savedKm || null;
 
@@ -845,24 +852,15 @@ function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     const lat2 = parseFloat(toPadav.lat);
     const lng2 = parseFloat(toPadav.lng);
 
-    const match = findCustomRouteMatch(lat1, lng1, lat2, lng2);
-    if (match) {
-        if (match.mode === 'full') return match.customKm;
-        const hybridCacheKey = `hybrid_${fromPadav.id}_${toPadav.id}`;
-        if (window.osrmDistanceCache[hybridCacheKey]) {
-            return window.osrmDistanceCache[hybridCacheKey];
-        }
-        const roadKey = `seg_${match.roadFrom[0].toFixed(5)}_${match.roadFrom[1].toFixed(5)}_${match.roadTo[0].toFixed(5)}_${match.roadTo[1].toFixed(5)}`;
-        if (window.osrmDistanceCache[roadKey]) {
-            return parseFloat((match.customKm + window.osrmDistanceCache[roadKey]).toFixed(1));
-        }
-        return getCustomRouteKmBetween(lat1, lng1, lat2, lng2);
-    }
-
     const cacheKey = `${fromPadav.id}_${toPadav.id}_${routeIdx}`;
-    if (window.osrmDistanceCache[cacheKey]) {
-        return window.osrmDistanceCache[cacheKey];
+    const directRoadKm = window.osrmDistanceCache[cacheKey] || null;
+    const customKm = getCustomRouteKmBetween(lat1, lng1, lat2, lng2);
+
+    if (directRoadKm !== null && customKm !== null) {
+        return Math.min(directRoadKm, customKm);
     }
+    if (directRoadKm !== null) return directRoadKm;
+    if (customKm !== null) return customKm;
 
     if (savedKm && parseFloat(savedKm) > 0) {
         return parseFloat(savedKm);
@@ -907,64 +905,68 @@ async function fetchRealRoadKmAsync(fromPadav, toPadav, routeIdx = 0) {
     const lat2 = parseFloat(toPadav.lat);
     const lng2 = parseFloat(toPadav.lng);
 
+    const cacheKey = `${fromPadav.id}_${toPadav.id}_${routeIdx}`;
+    let directRoadKm = window.osrmDistanceCache[cacheKey] || null;
+
+    if (directRoadKm === null && navigator.onLine) {
+        try {
+            const url = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&alternatives=true`;
+            const res = await fetch(url);
+            const data = await res.json();
+
+            if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+                const chosenRoute = data.routes[routeIdx] || data.routes[0];
+                directRoadKm = parseFloat((chosenRoute.distance / 1000).toFixed(1));
+                window.osrmDistanceCache[cacheKey] = directRoadKm;
+
+                if (chosenRoute.geometry?.coordinates) {
+                    let latLngs = chosenRoute.geometry.coordinates.map(c => [c[1], c[0]]);
+                    if (routeIdx > 0 && !data.routes[routeIdx]) {
+                        latLngs = latLngs.map(([lat, lng]) => [lat + (0.0003 * routeIdx), lng + (0.0003 * routeIdx)]);
+                    }
+                    window.osrmGeometryCache[cacheKey] = latLngs;
+                }
+            }
+        } catch (e) {}
+    }
+
+    // Custom route ya hybrid custom+road ki duri bhi nikalein
+    let customTotalKm = null;
     const match = findCustomRouteMatch(lat1, lng1, lat2, lng2);
     if (match) {
         if (match.mode === 'full') {
-            if (spanEl) spanEl.innerText = `${match.customKm} km`;
-            return match.customKm;
-        }
-
-        const hybridCacheKey = `hybrid_${fromPadav.id}_${toPadav.id}`;
-        const segRes = await fetchOsrmSegmentDistanceAndGeom(match.roadFrom, match.roadTo);
-        if (segRes) {
-            const totalHybridKm = parseFloat((match.customKm + segRes.km).toFixed(1));
-            window.osrmDistanceCache[hybridCacheKey] = totalHybridKm;
-            window.osrmGeometryCache[hybridCacheKey] = segRes.latLngs;
-            if (spanEl) spanEl.innerText = `${totalHybridKm} km`;
-            return totalHybridKm;
+            customTotalKm = match.customKm;
         } else {
-            const fallbackEst = getCustomRouteKmBetween(lat1, lng1, lat2, lng2);
-            if (fallbackEst && spanEl) spanEl.innerText = `${fallbackEst} km`;
-            return fallbackEst;
+            const segRes = await fetchOsrmSegmentDistanceAndGeom(match.roadFrom, match.roadTo);
+            customTotalKm = segRes
+                ? parseFloat((match.customKm + segRes.km).toFixed(1))
+                : getCustomRouteKmBetween(lat1, lng1, lat2, lng2);
         }
     }
 
-    const cacheKey = `${fromPadav.id}_${toPadav.id}_${routeIdx}`;
-    if (window.osrmDistanceCache[cacheKey]) {
-        if (spanEl) spanEl.innerText = `${window.osrmDistanceCache[cacheKey]} km`;
-        return window.osrmDistanceCache[cacheKey];
-    }
-
-    if (!navigator.onLine) {
-        const offlineEst = getOfflineEstimatedPathKm(lat1, lng1, lat2, lng2);
-        if (offlineEst && spanEl) spanEl.innerText = `${offlineEst} km`;
-        return offlineEst;
-    }
-
-    try {
-        const url = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&alternatives=true`;
-        const res = await fetch(url);
-        const data = await res.json();
-
-        if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
-            const chosenRoute = data.routes[routeIdx] || data.routes[0];
-            const roadKm = parseFloat((chosenRoute.distance / 1000).toFixed(1));
-            window.osrmDistanceCache[cacheKey] = roadKm;
-
-            if (!window.osrmGeometryCache[cacheKey] && chosenRoute.geometry?.coordinates) {
-                let latLngs = chosenRoute.geometry.coordinates.map(c => [c[1], c[0]]);
-                if (routeIdx > 0 && !data.routes[routeIdx]) {
-                    latLngs = latLngs.map(([lat, lng]) => [lat + (0.0003 * routeIdx), lng + (0.0003 * routeIdx)]);
-                }
-                window.osrmGeometryCache[cacheKey] = latLngs;
+    // Jo rasta chhota ho use mukhya dikhayein; agar dono alag hain to dono dikhayein
+    if (directRoadKm !== null && customTotalKm !== null) {
+        const diff = Math.abs(directRoadKm - customTotalKm);
+        const shorterKm = Math.min(directRoadKm, customTotalKm);
+        if (spanEl) {
+            if (diff >= 0.4) {
+                spanEl.innerText = `${shorterKm} km (कस्टम: ${customTotalKm} km)`;
+            } else {
+                spanEl.innerText = `${shorterKm} km`;
             }
-
-            if (spanEl) {
-                spanEl.innerText = `${roadKm} km`;
-            }
-            return roadKm;
         }
-    } catch (e) {}
+        return shorterKm;
+    }
+
+    if (directRoadKm !== null) {
+        if (spanEl) spanEl.innerText = `${directRoadKm} km`;
+        return directRoadKm;
+    }
+
+    if (customTotalKm !== null) {
+        if (spanEl) spanEl.innerText = `${customTotalKm} km`;
+        return customTotalKm;
+    }
 
     const offlineFallback = getOfflineEstimatedPathKm(lat1, lng1, lat2, lng2);
     if (offlineFallback && spanEl) spanEl.innerText = `${offlineFallback} km`;
@@ -1063,15 +1065,8 @@ function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
 
         const sameTatCandidates = nearCandidates
             .map(({ other, rawDist }) => {
-                const customMatch = findCustomRouteMatch(
-                    parseFloat(p.lat), parseFloat(p.lng),
-                    parseFloat(other.lat), parseFloat(other.lng)
-                );
-                const knownKm = customMatch
-                    ? getCustomRouteKmBetween(parseFloat(p.lat), parseFloat(p.lng), parseFloat(other.lat), parseFloat(other.lng))
-                    : getResolvedPathKmSync(p, other, null, 0);
-                const priorityBonus = customMatch ? (customMatch.mode === 'full' ? -50000 : -30000) : 0;
-                const sortOrderMetric = (knownKm !== null ? (knownKm * 1000) : rawDist) + priorityBonus;
+                const knownKm = getResolvedPathKmSync(p, other, null, 0);
+                const sortOrderMetric = knownKm !== null ? (knownKm * 1000) : rawDist;
                 return {
                     id: other.id,
                     name: other.name,
@@ -1212,7 +1207,9 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
             ? item.liveKm
             : getOfflineEstimatedPathKm(originPadav.lat, originPadav.lng, item.target.lat, item.target.lng);
         const kmStr = kmVal ? `<b>${kmVal} km</b>` : '<span>मार्ग पर</span>';
-        const prefix = targetEntries.length > 1 ? `विकल्प ${idx + 1}: ` : '➡️ अगला पड़ाव: ';
+        const prefix = item.routeTagLabel
+            ? `${item.routeTagLabel}: `
+            : (targetEntries.length > 1 ? `विकल्प ${idx + 1}: ` : '➡️ अगला पड़ाव: ');
 
         const facBadges = [];
         if (item.target.category !== 'Point') {
@@ -1232,7 +1229,7 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
                     <span onclick="focusOnPadav('${item.target.id}')" style="cursor:pointer; text-decoration:underline; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:230px;">
                         ${prefix}${item.target.name}
                     </span>
-                    <span id="hud_live_km_${item.target.id}" style="background:#ffeb3b; color:#0d47a1; padding:2px 7px; border-radius:6px; font-size:12px; white-space:nowrap;">
+                    <span id="hud_live_km_${item.target.id}_${idx}" style="background:#ffeb3b; color:#0d47a1; padding:2px 7px; border-radius:6px; font-size:12px; white-space:nowrap;">
                         ${kmStr}
                     </span>
                 </div>
@@ -1926,132 +1923,144 @@ async function drawAutoPadavConnectingLines(visibleList) {
         const lineColor = branchColors[idx % branchColors.length];
         const hasLiveGps = !!(window.yatriLiveCoords && window.yatriLiveCoords.lat && window.yatriLiveCoords.lng);
 
-        let liveRemainingKm = null;
-        if (hasLiveGps) {
-            liveRemainingKm = getRemainingCustomRouteKmFromLiveGps(
-                window.yatriLiveCoords.lat,
-                window.yatriLiveCoords.lng,
-                targetP
-            );
-        }
-        if (liveRemainingKm === null) {
-            liveRemainingKm = getResolvedPathKmSync(currentOriginPadav, targetP, np.km, idx);
+        const lat1 = parseFloat(currentOriginPadav.lat);
+        const lng1 = parseFloat(currentOriginPadav.lng);
+        const lat2 = parseFloat(targetP.lat);
+        const lng2 = parseFloat(targetP.lng);
+
+        // 1. Direct Road route (OSRM ya Offline estimate) tayyar karein
+        let directRoadKm = null;
+        let directRoadCoords = null;
+
+        if (hasLiveGps && navigator.onLine) {
+            const liveCacheKey = `live_road_${targetP.id}`;
+            if (window.osrmGeometryCache[liveCacheKey] && !shouldQueryLiveOsrm) {
+                directRoadKm = window.osrmDistanceCache[liveCacheKey];
+                directRoadCoords = window.osrmGeometryCache[liveCacheKey];
+            } else {
+                try {
+                    const url = `https://router.project-osrm.org/route/v1/driving/${window.yatriLiveCoords.lng},${window.yatriLiveCoords.lat};${lng2},${lat2}?overview=full&geometries=geojson`;
+                    const res = await fetch(url);
+                    const data = await res.json();
+                    if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+                        directRoadKm = parseFloat((data.routes[0].distance / 1000).toFixed(1));
+                        directRoadCoords = data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+                        window.osrmDistanceCache[liveCacheKey] = directRoadKm;
+                        window.osrmGeometryCache[liveCacheKey] = directRoadCoords;
+                    }
+                } catch (e) {}
+            }
         }
 
-        const customMatch = findCustomRouteMatch(
-            parseFloat(currentOriginPadav.lat), parseFloat(currentOriginPadav.lng),
-            parseFloat(targetP.lat), parseFloat(targetP.lng)
-        );
-        const hasFullCustomLine = customMatch && customMatch.mode === 'full';
-        const isHybridCustomRoad = customMatch && (customMatch.mode === 'partial_from_start' || customMatch.mode === 'partial_to_end');
+        if (directRoadKm === null) {
+            const pairCacheKey = `${currentOriginPadav.id}_${targetP.id}_${idx}`;
+            if (window.osrmGeometryCache[pairCacheKey] && window.osrmDistanceCache[pairCacheKey]) {
+                directRoadKm = window.osrmDistanceCache[pairCacheKey];
+                directRoadCoords = window.osrmGeometryCache[pairCacheKey];
+            } else if (navigator.onLine) {
+                await fetchRealRoadKmAsync(currentOriginPadav, targetP, idx);
+                directRoadKm = window.osrmDistanceCache[pairCacheKey] || getOfflineEstimatedPathKm(lat1, lng1, lat2, lng2);
+                directRoadCoords = window.osrmGeometryCache[pairCacheKey] || [[lat1, lng1], [lat2, lng2]];
+            } else {
+                const startPt = hasLiveGps ? [window.yatriLiveCoords.lat, window.yatriLiveCoords.lng] : [lat1, lng1];
+                directRoadKm = getOfflineEstimatedPathKm(startPt[0], startPt[1], lat2, lng2);
+                directRoadCoords = [startPt, [lat2, lng2]];
+            }
+        }
 
-        const buildTooltip = (kmValue) => {
-            const kmText = kmValue ? ` • <b>${kmValue} km शेष</b>` : '';
-            const branchTag = validTargets.length > 1 ? `<b>[विकल्प ${idx + 1}]</b> ` : '';
+        // 2. Custom route (ya Hybrid Custom+Road) check karein
+        const customMatch = findCustomRouteMatch(lat1, lng1, lat2, lng2);
+        let customTotalKm = null;
+        let customDrawCoords = null;
+
+        if (customMatch) {
+            if (customMatch.mode === 'full') {
+                customTotalKm = customMatch.customKm;
+                customDrawCoords = customMatch.customCoords;
+            } else {
+                const segRes = await fetchOsrmSegmentDistanceAndGeom(customMatch.roadFrom, customMatch.roadTo);
+                customTotalKm = segRes
+                    ? parseFloat((customMatch.customKm + segRes.km).toFixed(1))
+                    : getCustomRouteKmBetween(lat1, lng1, lat2, lng2);
+                const roadSegCoords = segRes ? segRes.latLngs : [customMatch.roadFrom, customMatch.roadTo];
+                customDrawCoords = Array.isArray(customMatch.customCoords) && customMatch.customCoords.length >= 2
+                    ? (customMatch.mode === 'partial_from_start'
+                        ? [...customMatch.customCoords, ...roadSegCoords]
+                        : [...roadSegCoords, ...customMatch.customCoords])
+                    : roadSegCoords;
+            }
+        }
+
+        const buildTooltip = (kmValue, labelPrefix = '') => {
+            const kmText = kmValue ? ` • <b>${kmValue} km</b>` : '';
+            const branchTag = labelPrefix ? `<b>[${labelPrefix}]</b> ` : (validTargets.length > 1 ? `<b>[विकल्प ${idx + 1}]</b> ` : '');
             return `${branchTag}<b>➡️ ${currentOriginPadav.name} ➔ ${targetP.name}</b><br><small>${np.path || currentOriginPadav.sub_route || 'परिक्रमा मार्ग'}${kmText}</small>`;
         };
 
-        const dottedStyle = {
+        const primaryStyle = {
             color: lineColor,
             weight: 4,
-            opacity: 0.72,
+            opacity: 0.8,
             dashArray: '8, 8'
         };
 
-        // 1. Poora Custom Route (A->B ya B->A) bana hai -> Custom route par hi dotted line dikhayein
-        if (hasFullCustomLine) {
-            const finalKm = liveRemainingKm || customMatch.customKm;
-            if (Array.isArray(customMatch.customCoords) && customMatch.customCoords.length >= 2) {
-                L.polyline(customMatch.customCoords, dottedStyle)
-                    .bindPopup(buildTooltip(finalKm))
-                    .addTo(window.autoPadavLinkLayer);
-            }
-            hudEntries.push({ target: targetP, liveKm: finalKm });
-            continue;
-        }
+        const altCustomStyle = {
+            color: '#6a1b9a',
+            weight: 4,
+            opacity: 0.72,
+            dashArray: '5, 9'
+        };
 
-        // 2. Hybrid Route: Pehle Custom route ki line + uske end se aage road connect karein
-        if (isHybridCustomRoad) {
-            const segRes = await fetchOsrmSegmentDistanceAndGeom(customMatch.roadFrom, customMatch.roadTo);
-            const totalHybridKm = segRes
-                ? parseFloat((customMatch.customKm + segRes.km).toFixed(1))
-                : (liveRemainingKm || getCustomRouteKmBetween(parseFloat(currentOriginPadav.lat), parseFloat(currentOriginPadav.lng), parseFloat(targetP.lat), parseFloat(targetP.lng)));
+        // 3. Faisla: Jo chhota hai wah mukhya dikhayein; agar custom route dur se hai to DONO dikhayein!
+        if (customTotalKm !== null && directRoadKm !== null) {
+            const isDirectClearlyShorter = (directRoadKm + 0.3) < customTotalKm;
+            const isCustomClearlyShorter = (customTotalKm + 0.3) < directRoadKm;
 
-            const roadDrawCoords = segRes ? segRes.latLngs : [customMatch.roadFrom, customMatch.roadTo];
-            const combinedCoords = Array.isArray(customMatch.customCoords) && customMatch.customCoords.length >= 2
-                ? (customMatch.mode === 'partial_from_start'
-                    ? [...customMatch.customCoords, ...roadDrawCoords]
-                    : [...roadDrawCoords, ...customMatch.customCoords])
-                : roadDrawCoords;
-
-            L.polyline(combinedCoords, dottedStyle)
-                .bindPopup(buildTooltip(totalHybridKm))
-                .addTo(window.autoPadavLinkLayer);
-
-            hudEntries.push({ target: targetP, liveKm: totalHybridKm });
-            continue;
-        }
-
-        hudEntries.push({ target: targetP, liveKm: liveRemainingKm });
-
-        if (hasLiveGps && navigator.onLine) {
-            const liveCacheKey = `live_${targetP.id}`;
-            if (window.osrmGeometryCache[liveCacheKey] && !shouldQueryLiveOsrm) {
-                L.polyline(window.osrmGeometryCache[liveCacheKey], dottedStyle)
-                    .bindPopup(buildTooltip(window.osrmDistanceCache[liveCacheKey] || liveRemainingKm))
-                    .addTo(window.autoPadavLinkLayer);
-                const hudBadge = document.getElementById(`hud_live_km_${targetP.id}`);
-                if (hudBadge && window.osrmDistanceCache[liveCacheKey]) {
-                    hudBadge.innerHTML = `<b>${window.osrmDistanceCache[liveCacheKey]} km</b>`;
-                }
-                continue;
-            }
-
-            try {
-                const url = `https://router.project-osrm.org/route/v1/driving/${window.yatriLiveCoords.lng},${window.yatriLiveCoords.lat};${targetP.lng},${targetP.lat}?overview=full&geometries=geojson`;
-                const res = await fetch(url);
-                const data = await res.json();
-
-                if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
-                    const liveRoadKm = parseFloat((data.routes[0].distance / 1000).toFixed(1));
-                    const finalKm = getRemainingCustomRouteKmFromLiveGps(window.yatriLiveCoords.lat, window.yatriLiveCoords.lng, targetP) || liveRoadKm;
-                    window.osrmDistanceCache[liveCacheKey] = finalKm;
-
-                    const latLngs = data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
-                    window.osrmGeometryCache[liveCacheKey] = latLngs;
-
-                    L.polyline(latLngs, dottedStyle)
-                        .bindPopup(buildTooltip(finalKm))
+            if (isDirectClearlyShorter) {
+                // Direct road chhota hai -> Direct road mukhya + Custom route dusre vikalp ke roop me dikhayein
+                if (directRoadCoords) {
+                    L.polyline(directRoadCoords, primaryStyle)
+                        .bindPopup(buildTooltip(directRoadKm, 'छोटा मार्ग'))
                         .addTo(window.autoPadavLinkLayer);
-
-                    const hudBadge = document.getElementById(`hud_live_km_${targetP.id}`);
-                    if (hudBadge) {
-                        hudBadge.innerHTML = `<b>${finalKm} km</b>`;
-                    }
-                    continue;
                 }
-            } catch (e) {}
-        }
-
-        const pairCacheKey = `${currentOriginPadav.id}_${targetP.id}_${idx}`;
-        if (window.osrmGeometryCache[pairCacheKey]) {
-            L.polyline(window.osrmGeometryCache[pairCacheKey], dottedStyle)
-                .bindPopup(buildTooltip(window.osrmDistanceCache[pairCacheKey] || liveRemainingKm))
-                .addTo(window.autoPadavLinkLayer);
-        } else if (navigator.onLine) {
-            const roadKm = await fetchRealRoadKmAsync(currentOriginPadav, targetP, idx);
-            if (window.osrmGeometryCache[pairCacheKey]) {
-                L.polyline(window.osrmGeometryCache[pairCacheKey], dottedStyle)
-                    .bindPopup(buildTooltip(roadKm || liveRemainingKm))
+                if (customDrawCoords) {
+                    L.polyline(customDrawCoords, altCustomStyle)
+                        .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
+                        .addTo(window.autoPadavLinkLayer);
+                }
+                hudEntries.push({ target: targetP, liveKm: directRoadKm, routeTagLabel: 'छोटा मार्ग' });
+                hudEntries.push({ target: targetP, liveKm: customTotalKm, routeTagLabel: 'कस्टम मार्ग' });
+            } else if (isCustomClearlyShorter) {
+                // Custom route chhota hai -> Custom route mukhya dikhayein
+                if (customDrawCoords) {
+                    L.polyline(customDrawCoords, primaryStyle)
+                        .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
+                        .addTo(window.autoPadavLinkLayer);
+                }
+                hudEntries.push({ target: targetP, liveKm: customTotalKm });
+            } else {
+                // Lagbhag barabar hain -> Custom route dikhayein
+                if (customDrawCoords) {
+                    L.polyline(customDrawCoords, primaryStyle)
+                        .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
+                        .addTo(window.autoPadavLinkLayer);
+                }
+                hudEntries.push({ target: targetP, liveKm: customTotalKm });
+            }
+        } else if (customTotalKm !== null) {
+            if (customDrawCoords) {
+                L.polyline(customDrawCoords, primaryStyle)
+                    .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
                     .addTo(window.autoPadavLinkLayer);
             }
+            hudEntries.push({ target: targetP, liveKm: customTotalKm });
         } else {
-            const startPt = hasLiveGps
-                ? [window.yatriLiveCoords.lat, window.yatriLiveCoords.lng]
-                : [currentOriginPadav.lat, currentOriginPadav.lng];
-            L.polyline([startPt, [targetP.lat, targetP.lng]], dottedStyle)
-                .bindPopup(buildTooltip(liveRemainingKm))
-                .addTo(window.autoPadavLinkLayer);
+            if (directRoadCoords) {
+                L.polyline(directRoadCoords, primaryStyle)
+                    .bindPopup(buildTooltip(directRoadKm))
+                    .addTo(window.autoPadavLinkLayer);
+            }
+            hudEntries.push({ target: targetP, liveKm: directRoadKm });
         }
     }
 
