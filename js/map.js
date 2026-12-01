@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION FOR 1500+ PADAVS & FAST MOBILE LOAD
+// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION & SMART CUSTOM ROUTE PRIORITY
 // =========================================================
 
 window.map = null;
@@ -527,6 +527,7 @@ window.searchQuickAddPadavLocation = async function() {
 
 // =========================================================
 // FAST BOUNDING-BOX & CACHED BIDIRECTIONAL CUSTOM ROUTE + HYBRID ROAD CONNECTOR
+// (Kahi se bhi custom route connect ho to seedha custom route + bacha hua road dikhaye)
 // =========================================================
 function getAllCustomRoutePolylines() {
     const routes = window.activeCustomRoutes || [];
@@ -575,7 +576,7 @@ function getAllCustomRoutePolylines() {
     return list;
 }
 
-function isPointInsideBbox(lat, lng, bbox, padDeg = 0.015) {
+function isPointInsideBbox(lat, lng, bbox, padDeg = 0.025) {
     return lat >= (bbox.minLat - padDeg) &&
            lat <= (bbox.maxLat + padDeg) &&
            lng >= (bbox.minLng - padDeg) &&
@@ -584,7 +585,7 @@ function isPointInsideBbox(lat, lng, bbox, padDeg = 0.015) {
 
 function getNearestPointOnPolyline(lat, lng, polyItem) {
     const coords = polyItem.coords;
-    if (!isPointInsideBbox(lat, lng, polyItem.bbox, 0.015)) {
+    if (!isPointInsideBbox(lat, lng, polyItem.bbox, 0.025)) {
         return { index: -1, distMeters: Infinity };
     }
 
@@ -614,6 +615,15 @@ function measurePolylineSegmentMeters(polyItem, idxA, idxB) {
     return total;
 }
 
+function slicePolylineCoords(coords, idxA, idxB) {
+    if (idxA <= idxB) {
+        return coords.slice(idxA, idxB + 1);
+    }
+    const sub = coords.slice(idxB, idxA + 1);
+    sub.reverse();
+    return sub;
+}
+
 function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     if (isNaN(lat1) || isNaN(lng1) || isNaN(lat2) || isNaN(lng2)) return null;
 
@@ -628,9 +638,12 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return null;
     }
 
-    const snapToleranceMeters = 850;
+    // 1500m (1.5 km) tak kisi bhi custom route ke paas padav ho to wah seedha custom route se jud jayega
+    const snapToleranceMeters = 1500;
     let bestFullMeters = Infinity;
+    let bestFullCoords = null;
 
+    // 1. Single custom route mein dono padav (A->B aur B->A dono dishaon me)
     for (const polyItem of polylines) {
         const nearStart = getNearestPointOnPolyline(lat1, lng1, polyItem);
         if (nearStart.distMeters > snapToleranceMeters) continue;
@@ -641,6 +654,11 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
             const totalMeters = segMeters + (nearStart.distMeters > 40 ? nearStart.distMeters : 0) + (nearEnd.distMeters > 40 ? nearEnd.distMeters : 0);
             if (totalMeters > 10 && totalMeters < bestFullMeters) {
                 bestFullMeters = totalMeters;
+                bestFullCoords = [
+                    [lat1, lng1],
+                    ...slicePolylineCoords(polyItem.coords, nearStart.index, nearEnd.index),
+                    [lat2, lng2]
+                ];
             }
         }
     }
@@ -648,12 +666,14 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     if (bestFullMeters < Infinity) {
         const res = {
             mode: 'full',
-            customKm: parseFloat((bestFullMeters / 1000).toFixed(1))
+            customKm: parseFloat((bestFullMeters / 1000).toFixed(1)),
+            customCoords: bestFullCoords
         };
         window.routeMatchCache[cacheKey] = res;
         return res;
     }
 
+    // 2. Do jude hue (chained) custom route segments (A->B aur B->A dono me)
     for (let i = 0; i < polylines.length; i++) {
         const polyA = polylines[i];
         const startOnA = getNearestPointOnPolyline(lat1, lng1, polyA);
@@ -662,8 +682,8 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         for (let j = 0; j < polylines.length; j++) {
             if (i === j) continue;
             const polyB = polylines[j];
-            if (polyA.bbox.maxLat + 0.01 < polyB.bbox.minLat || polyA.bbox.minLat - 0.01 > polyB.bbox.maxLat ||
-                polyA.bbox.maxLng + 0.01 < polyB.bbox.minLng || polyA.bbox.minLng - 0.01 > polyB.bbox.maxLng) {
+            if (polyA.bbox.maxLat + 0.015 < polyB.bbox.minLat || polyA.bbox.minLat - 0.015 > polyB.bbox.maxLat ||
+                polyA.bbox.maxLng + 0.015 < polyB.bbox.minLng || polyA.bbox.minLng - 0.015 > polyB.bbox.maxLng) {
                 continue;
             }
 
@@ -675,7 +695,7 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
             const stepA = Math.max(1, Math.floor(rA.length / 80));
             const stepB = Math.max(1, Math.floor(rB.length / 80));
 
-            let bestJunctionDist = 450;
+            let bestJunctionDist = 750;
             let jIdxA = -1;
             let jIdxB = -1;
             for (let a = 0; a < rA.length; a += stepA) {
@@ -695,6 +715,12 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
                 const combined = distA + distB + bestJunctionDist + (startOnA.distMeters > 40 ? startOnA.distMeters : 0) + (endOnB.distMeters > 40 ? endOnB.distMeters : 0);
                 if (combined > 10 && combined < bestFullMeters) {
                     bestFullMeters = combined;
+                    bestFullCoords = [
+                        [lat1, lng1],
+                        ...slicePolylineCoords(rA, startOnA.index, jIdxA),
+                        ...slicePolylineCoords(rB, jIdxB, endOnB.index),
+                        [lat2, lng2]
+                    ];
                 }
             }
         }
@@ -703,12 +729,14 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     if (bestFullMeters < Infinity) {
         const res = {
             mode: 'full',
-            customKm: parseFloat((bestFullMeters / 1000).toFixed(1))
+            customKm: parseFloat((bestFullMeters / 1000).toFixed(1)),
+            customCoords: bestFullCoords
         };
         window.routeMatchCache[cacheKey] = res;
         return res;
     }
 
+    // 3. PARTIAL HYBRID: Kahi se bhi custom route connect ho (Start se custom route + aage road, YA road se custom route + Target tak)
     let bestPartial = null;
     let bestHeuristicMeters = Infinity;
     const directSpanMeters = getDistanceInMeters(lat1, lng1, lat2, lng2);
@@ -729,13 +757,14 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
             const remToTarget = Math.min(distFirstToTarget, distLastToTarget);
             const customSegMeters = measurePolylineSegmentMeters(polyItem, nearStart.index, exitIdx) + (nearStart.distMeters > 40 ? nearStart.distMeters : 0);
 
-            if (customSegMeters > 30 && remToTarget < (directSpanMeters * 1.15)) {
+            if (customSegMeters > 20 && remToTarget < (directSpanMeters * 1.85)) {
                 const heuristic = customSegMeters + remToTarget;
                 if (heuristic < bestHeuristicMeters) {
                     bestHeuristicMeters = heuristic;
                     bestPartial = {
                         mode: 'partial_from_start',
                         customKm: parseFloat((customSegMeters / 1000).toFixed(1)),
+                        customCoords: [[lat1, lng1], ...slicePolylineCoords(coords, nearStart.index, exitIdx)],
                         roadFrom: exitPt,
                         roadTo: [lat2, lng2]
                     };
@@ -754,13 +783,14 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
             const approachFromStart = Math.min(distStartToFirst, distStartToLast);
             const customSegMeters = measurePolylineSegmentMeters(polyItem, entryIdx, nearEnd.index) + (nearEnd.distMeters > 40 ? nearEnd.distMeters : 0);
 
-            if (customSegMeters > 30 && approachFromStart < (directSpanMeters * 1.15)) {
+            if (customSegMeters > 20 && approachFromStart < (directSpanMeters * 1.85)) {
                 const heuristic = approachFromStart + customSegMeters;
                 if (heuristic < bestHeuristicMeters) {
                     bestHeuristicMeters = heuristic;
                     bestPartial = {
                         mode: 'partial_to_end',
                         customKm: parseFloat((customSegMeters / 1000).toFixed(1)),
+                        customCoords: [...slicePolylineCoords(coords, entryIdx, nearEnd.index), [lat2, lng2]],
                         roadFrom: [lat1, lng1],
                         roadTo: entryPt
                     };
@@ -826,6 +856,7 @@ function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
         if (window.osrmDistanceCache[roadKey]) {
             return parseFloat((match.customKm + window.osrmDistanceCache[roadKey]).toFixed(1));
         }
+        return getCustomRouteKmBetween(lat1, lng1, lat2, lng2);
     }
 
     const cacheKey = `${fromPadav.id}_${toPadav.id}_${routeIdx}`;
@@ -1028,7 +1059,7 @@ function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
                 rawDist: getDistanceInMeters(p.lat, p.lng, other.lat, other.lng)
             }))
             .sort((a, b) => a.rawDist - b.rawDist)
-            .slice(0, 5);
+            .slice(0, 6);
 
         const sameTatCandidates = nearCandidates
             .map(({ other, rawDist }) => {
@@ -1068,7 +1099,7 @@ function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
                 rawDist: getDistanceInMeters(p.lat, p.lng, other.lat, other.lng)
             }))
             .sort((a, b) => a.rawDist - b.rawDist)
-            .slice(0, 5)
+            .slice(0, 6)
             .map(({ other, rawDist }) => {
                 const knownKm = getResolvedPathKmSync(p, other, null, 0);
                 const sortOrderMetric = knownKm !== null ? (knownKm * 1000) : rawDist;
@@ -1696,7 +1727,6 @@ async function initAndLoadIsolatedMap() {
         window.padavLayer.addTo(window.map);
         window.adminLiveYatrisLayer.addTo(window.map);
 
-        // Mobile Fast Load: Map pan/zoom hone par sirf screen par dikhne wale padavs hi render karein
         window.map.on('moveend zoomend', () => {
             clearTimeout(window._viewportRenderTimer);
             window._viewportRenderTimer = setTimeout(() => {
@@ -1928,12 +1958,19 @@ async function drawAutoPadavConnectingLines(visibleList) {
             dashArray: '8, 8'
         };
 
+        // 1. Poora Custom Route (A->B ya B->A) bana hai -> Custom route par hi dotted line dikhayein
         if (hasFullCustomLine) {
             const finalKm = liveRemainingKm || customMatch.customKm;
+            if (Array.isArray(customMatch.customCoords) && customMatch.customCoords.length >= 2) {
+                L.polyline(customMatch.customCoords, dottedStyle)
+                    .bindPopup(buildTooltip(finalKm))
+                    .addTo(window.autoPadavLinkLayer);
+            }
             hudEntries.push({ target: targetP, liveKm: finalKm });
             continue;
         }
 
+        // 2. Hybrid Route: Pehle Custom route ki line + uske end se aage road connect karein
         if (isHybridCustomRoad) {
             const segRes = await fetchOsrmSegmentDistanceAndGeom(customMatch.roadFrom, customMatch.roadTo);
             const totalHybridKm = segRes
@@ -1941,7 +1978,13 @@ async function drawAutoPadavConnectingLines(visibleList) {
                 : (liveRemainingKm || getCustomRouteKmBetween(parseFloat(currentOriginPadav.lat), parseFloat(currentOriginPadav.lng), parseFloat(targetP.lat), parseFloat(targetP.lng)));
 
             const roadDrawCoords = segRes ? segRes.latLngs : [customMatch.roadFrom, customMatch.roadTo];
-            L.polyline(roadDrawCoords, dottedStyle)
+            const combinedCoords = Array.isArray(customMatch.customCoords) && customMatch.customCoords.length >= 2
+                ? (customMatch.mode === 'partial_from_start'
+                    ? [...customMatch.customCoords, ...roadDrawCoords]
+                    : [...roadDrawCoords, ...customMatch.customCoords])
+                : roadDrawCoords;
+
+            L.polyline(combinedCoords, dottedStyle)
                 .bindPopup(buildTooltip(totalHybridKm))
                 .addTo(window.autoPadavLinkLayer);
 
@@ -2229,7 +2272,6 @@ function renderViewportPadavMarkers(forceRebuild = false) {
     const startId = window.selectedStartPadav ? String(window.selectedStartPadav.id) : null;
     const focusedId = window.focusedOriginPadavId ? String(window.focusedOriginPadavId) : null;
 
-    // Max markers cap on low zoom so mobile browser never lags even with 1500+ padavs
     const maxMarkersAllowed = zoom >= 12 ? 220 : (zoom >= 10 ? 130 : 75);
     let renderedCount = 0;
     const neededIds = new Set();
@@ -2261,7 +2303,6 @@ function renderViewportPadavMarkers(forceRebuild = false) {
         }
     }
 
-    // Jo markers ab screen se bahar ja chuke hain unhe DOM se halka karein
     Object.keys(window.padavMarkersMap).forEach(idKey => {
         if (!neededIds.has(String(idKey))) {
             const m = window.padavMarkersMap[idKey];
