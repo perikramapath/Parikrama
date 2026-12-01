@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION & SHORTEST-FIRST + DUAL CUSTOM ROUTE
+// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION, PAGDANDI ROUTING & CUSTOM ROUTE EDIT/DELETE
 // =========================================================
 
 window.map = null;
@@ -317,6 +317,38 @@ function isStrictSuperOrAdmin() {
     return (r === 'super_admin' || r === 'admin');
 }
 
+function getPathTypeStyleInfo(pathLabel, fallbackColor = '#2e7d32') {
+    const raw = (pathLabel || '').toString().trim();
+    const low = raw.toLowerCase();
+
+    if (low.includes('पगडंडी') || low.includes('pagdandi') || low.includes('जंगल') || low.includes('पहाड़ी') || low.includes('कच्चा')) {
+        return {
+            color: '#2e7d32',
+            dashArray: '6, 8',
+            label: raw || '🥾 पगडंडी / कच्चा मार्ग'
+        };
+    }
+    if (low.includes('नदी') || low.includes('तट') || low.includes('river') || low.includes('ghat')) {
+        return {
+            color: '#0277bd',
+            dashArray: '8, 6',
+            label: raw || '🌊 नदी किनारा / तट मार्ग'
+        };
+    }
+    if (low.includes('पक्का') || low.includes('रोड') || low.includes('road') || low.includes('highway')) {
+        return {
+            color: '#d84315',
+            dashArray: '10, 6',
+            label: raw || '🛣️ पक्का रोड मार्ग'
+        };
+    }
+    return {
+        color: fallbackColor,
+        dashArray: '8, 8',
+        label: raw || '🥾 पगडंडी / परिक्रमा मार्ग'
+    };
+}
+
 // =========================================================
 // RENDER ALL CUSTOM ROUTES ON MAP (WITH EDIT / DELETE POPUP FOR ADMIN)
 // =========================================================
@@ -527,7 +559,6 @@ window.searchQuickAddPadavLocation = async function() {
 
 // =========================================================
 // FAST BOUNDING-BOX & CACHED BIDIRECTIONAL CUSTOM ROUTE + HYBRID ROAD CONNECTOR
-// (Short route hamesha pehle dikhega; agar custom route dur se hai to dono dikhenge)
 // =========================================================
 function getAllCustomRoutePolylines() {
     const routes = window.activeCustomRoutes || [];
@@ -843,7 +874,7 @@ function getRemainingCustomRouteKmFromLiveGps(uLat, uLng, targetPadav) {
     return getOfflineEstimatedPathKm(uLat, uLng, lat2, lng2);
 }
 
-// Dono (Direct Road KM aur Custom Route KM) nikal kar sabse chhota rasta pehle dein
+// Dono (Direct Walking/Pagdandi KM aur Custom Route KM) nikal kar sabse chhota rasta pehle dein
 function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     if (!fromPadav || !toPadav) return savedKm || null;
 
@@ -869,6 +900,7 @@ function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     return getOfflineEstimatedPathKm(lat1, lng1, lat2, lng2);
 }
 
+// OSRM Walking/Foot routing (pagdandi, chhote raste aur sadak sab shamil)
 async function fetchOsrmSegmentDistanceAndGeom(ptA, ptB) {
     const segKey = `seg_${ptA[0].toFixed(5)}_${ptA[1].toFixed(5)}_${ptB[0].toFixed(5)}_${ptB[1].toFixed(5)}`;
     if (window.osrmDistanceCache[segKey] && window.osrmGeometryCache[segKey]) {
@@ -881,7 +913,7 @@ async function fetchOsrmSegmentDistanceAndGeom(ptA, ptB) {
     if (!navigator.onLine) return null;
 
     try {
-        const url = `https://router.project-osrm.org/route/v1/driving/${ptA[1]},${ptA[0]};${ptB[1]},${ptB[0]}?overview=full&geometries=geojson`;
+        const url = `https://router.project-osrm.org/route/v1/foot/${ptA[1]},${ptA[0]};${ptB[1]},${ptB[0]}?overview=full&geometries=geojson`;
         const res = await fetch(url);
         const data = await res.json();
         if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
@@ -910,7 +942,7 @@ async function fetchRealRoadKmAsync(fromPadav, toPadav, routeIdx = 0) {
 
     if (directRoadKm === null && navigator.onLine) {
         try {
-            const url = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&alternatives=true`;
+            const url = `https://router.project-osrm.org/route/v1/foot/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson&alternatives=true`;
             const res = await fetch(url);
             const data = await res.json();
 
@@ -930,7 +962,6 @@ async function fetchRealRoadKmAsync(fromPadav, toPadav, routeIdx = 0) {
         } catch (e) {}
     }
 
-    // Custom route ya hybrid custom+road ki duri bhi nikalein
     let customTotalKm = null;
     const match = findCustomRouteMatch(lat1, lng1, lat2, lng2);
     if (match) {
@@ -944,7 +975,6 @@ async function fetchRealRoadKmAsync(fromPadav, toPadav, routeIdx = 0) {
         }
     }
 
-    // Jo rasta chhota ho use mukhya dikhayein; agar dono alag hain to dono dikhayein
     if (directRoadKm !== null && customTotalKm !== null) {
         const diff = Math.abs(directRoadKm - customTotalKm);
         const shorterKm = Math.min(directRoadKm, customTotalKm);
@@ -1028,6 +1058,15 @@ function isCorrectNarmadaDirection(fromPadav, toPadav) {
     return true;
 }
 
+function getPadavPreferredPathLabel(padavObj) {
+    let arr = padavObj?.path_types;
+    if (typeof arr === 'string') {
+        try { arr = JSON.parse(arr); } catch (e) { arr = []; }
+    }
+    if (Array.isArray(arr) && arr.length > 0) return arr[0];
+    return padavObj?.sub_route || '🥾 पगडंडी / परिक्रमा मार्ग';
+}
+
 function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
     let rawNext = p.next_padavs;
     if (typeof rawNext === 'string') {
@@ -1070,7 +1109,7 @@ function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
                 return {
                     id: other.id,
                     name: other.name,
-                    path: p.sub_route || ((Array.isArray(other.path_types) && other.path_types[0]) ? other.path_types[0] : 'परिक्रमा मार्ग'),
+                    path: getPadavPreferredPathLabel(other) || getPadavPreferredPathLabel(p),
                     km: knownKm,
                     _sortMetric: sortOrderMetric
                 };
@@ -1101,7 +1140,7 @@ function getSyncedNextPadavsForPadav(p, isNarmadaParikrama) {
                 return {
                     id: other.id,
                     name: other.name,
-                    path: (Array.isArray(other.path_types) && other.path_types[0]) ? other.path_types[0] : 'मुख्य मार्ग',
+                    path: getPadavPreferredPathLabel(other) || getPadavPreferredPathLabel(p),
                     km: knownKm,
                     _sortMetric: sortOrderMetric
                 };
@@ -1181,7 +1220,7 @@ function makeElementMovable(el) {
 }
 
 // =========================================================
-// LIVE ROUTE NAVIGATION BAR (HUD) - MOVABLE, OFFLINE READY & SHOWS FACILITIES
+// LIVE ROUTE NAVIGATION BAR (HUD) - MOVABLE, OFFLINE READY & SHOWS PATH TYPE
 // =========================================================
 function updateLiveNavigationHud(originPadav, targetEntries) {
     let hud = document.getElementById('liveYatraNavHud');
@@ -1212,6 +1251,7 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
             : (targetEntries.length > 1 ? `विकल्प ${idx + 1}: ` : '➡️ अगला पड़ाव: ');
 
         const facBadges = [];
+        if (item.pathLabel) facBadges.push(item.pathLabel);
         if (item.target.category !== 'Point') {
             if (item.target.bhojan_type && !item.target.bhojan_type.includes('Not')) facBadges.push('🍛 भोजन');
             if (item.target.niwas_type && !item.target.niwas_type.includes('No Stay')) facBadges.push('🛌 निवास');
@@ -1248,7 +1288,7 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
 }
 
 // =========================================================
-// MY CURRENT LOCATION BUTTON + BLUE DOT ON MAP
+// MY CURRENT LOCATION + ONE-TAP PAGDANDI / TRAIL MAP TOGGLE BUTTONS
 // =========================================================
 function updateMyBlueLocationDot(lat, lng, flyToLocation = false) {
     window.yatriLiveCoords = { lat, lng };
@@ -1273,6 +1313,40 @@ function updateMyBlueLocationDot(lat, lng, flyToLocation = false) {
         window.yatriLiveMarker.openPopup();
     }
 }
+
+window.togglePagdandiTrailMapLayer = function() {
+    if (!window.map || !window._osmBaseTileLayer || !window._topoTrailTileLayer) return;
+    const btn = document.getElementById('btnTogglePagdandiMap');
+
+    window._isTrailMapActive = !window._isTrailMapActive;
+    if (window._isTrailMapActive) {
+        if (window.map.hasLayer(window._osmBaseTileLayer)) {
+            window.map.removeLayer(window._osmBaseTileLayer);
+        }
+        if (!window.map.hasLayer(window._topoTrailTileLayer)) {
+            window._topoTrailTileLayer.addTo(window.map);
+        }
+        if (btn) {
+            btn.style.background = '#2e7d32';
+            btn.style.color = '#ffffff';
+            btn.style.borderColor = '#ffffff';
+            btn.title = 'सामान्य नक्शा (OSM) पर वापस जाएं';
+        }
+    } else {
+        if (window.map.hasLayer(window._topoTrailTileLayer)) {
+            window.map.removeLayer(window._topoTrailTileLayer);
+        }
+        if (!window.map.hasLayer(window._osmBaseTileLayer)) {
+            window._osmBaseTileLayer.addTo(window.map);
+        }
+        if (btn) {
+            btn.style.background = '#ffffff';
+            btn.style.color = '#2e7d32';
+            btn.style.borderColor = '#2e7d32';
+            btn.title = 'पगडंडी व छोटे रास्ते (Trail Map) दिखाएं';
+        }
+    }
+};
 
 window.locateMyCurrentPosition = function() {
     const btn = document.getElementById('btnLocateMeMap');
@@ -1309,17 +1383,27 @@ window.locateMyCurrentPosition = function() {
 };
 
 function injectLocateMeButtonOnMap() {
-    if (document.getElementById('btnLocateMeMap')) return;
+    if (!document.getElementById('btnTogglePagdandiMap')) {
+        const trailBtn = document.createElement('button');
+        trailBtn.id = 'btnTogglePagdandiMap';
+        trailBtn.type = 'button';
+        trailBtn.title = 'पगडंडी व छोटे रास्ते (Trail Map) दिखाएं';
+        trailBtn.innerText = '🥾';
+        trailBtn.style.cssText = 'position:fixed; bottom:168px; right:10px; z-index:9998; width:42px; height:42px; border-radius:50%; background:#ffffff; color:#2e7d32; border:2px solid #2e7d32; font-size:19px; display:flex; align-items:center; justify-content:center; box-shadow:0 3px 10px rgba(0,0,0,0.35); cursor:pointer;';
+        trailBtn.onclick = window.togglePagdandiTrailMapLayer;
+        document.body.appendChild(trailBtn);
+    }
 
-    const btn = document.createElement('button');
-    btn.id = 'btnLocateMeMap';
-    btn.type = 'button';
-    btn.title = 'मेरी वर्तमान GPS लोकेशन पर जाएं';
-    btn.innerText = '🎯';
-    btn.style.cssText = 'position:fixed; bottom:118px; right:10px; z-index:9998; width:42px; height:42px; border-radius:50%; background:#ffffff; color:#1976d2; border:2px solid #1976d2; font-size:20px; display:flex; align-items:center; justify-content:center; box-shadow:0 3px 10px rgba(0,0,0,0.35); cursor:pointer;';
-    btn.onclick = window.locateMyCurrentPosition;
-
-    document.body.appendChild(btn);
+    if (!document.getElementById('btnLocateMeMap')) {
+        const btn = document.createElement('button');
+        btn.id = 'btnLocateMeMap';
+        btn.type = 'button';
+        btn.title = 'मेरी वर्तमान GPS लोकेशन पर जाएं';
+        btn.innerText = '🎯';
+        btn.style.cssText = 'position:fixed; bottom:118px; right:10px; z-index:9998; width:42px; height:42px; border-radius:50%; background:#ffffff; color:#1976d2; border:2px solid #1976d2; font-size:20px; display:flex; align-items:center; justify-content:center; box-shadow:0 3px 10px rgba(0,0,0,0.35); cursor:pointer;';
+        btn.onclick = window.locateMyCurrentPosition;
+        document.body.appendChild(btn);
+    }
 }
 
 // =========================================================
@@ -1699,21 +1783,21 @@ async function initAndLoadIsolatedMap() {
         window.map = L.map('map', { zoomControl: false, maxZoom: 19, preferCanvas: true }).setView([initialLat, initialLng], initialZoom);
         L.control.zoom({ position: 'bottomright' }).addTo(window.map);
 
-        const osmStandardLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        window._osmBaseTileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 19,
             attribution: '© OpenStreetMap | Parikramapath'
         });
 
-        const topoTrailLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        window._topoTrailTileLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
             maxZoom: 17,
             attribution: '© OpenTopoMap (पगडंडी व छोटे रास्ते) | Parikramapath'
         });
 
-        osmStandardLayer.addTo(window.map);
+        window._osmBaseTileLayer.addTo(window.map);
         L.control.layers(
             {
-                '🗺️ सामान्य नक्शा (OSM)': osmStandardLayer,
-                '🥾 पगडंडी व छोटे रास्ते (Topo)': topoTrailLayer
+                '🗺️ सामान्य नक्शा (OSM)': window._osmBaseTileLayer,
+                '🥾 पगडंडी व छोटे रास्ते (Topo)': window._topoTrailTileLayer
             },
             null,
             { position: 'bottomright' }
@@ -1894,7 +1978,7 @@ async function drawAutoPadavConnectingLines(visibleList) {
         return;
     }
 
-    const branchColors = ['#1565c0', '#2e7d32', '#6a1b9a'];
+    const branchColors = ['#2e7d32', '#1565c0', '#6a1b9a'];
     const hudEntries = [];
     const now = Date.now();
     const shouldQueryLiveOsrm = navigator.onLine && ((now - window.lastLiveNavCalcMs) > 10000);
@@ -1920,7 +2004,8 @@ async function drawAutoPadavConnectingLines(visibleList) {
 
     for (const item of validTargets) {
         const { np, targetP, idx } = item;
-        const lineColor = branchColors[idx % branchColors.length];
+        const pathLabelText = np.path || getPadavPreferredPathLabel(targetP);
+        const pathStyleInfo = getPathTypeStyleInfo(pathLabelText, branchColors[idx % branchColors.length]);
         const hasLiveGps = !!(window.yatriLiveCoords && window.yatriLiveCoords.lat && window.yatriLiveCoords.lng);
 
         const lat1 = parseFloat(currentOriginPadav.lat);
@@ -1928,7 +2013,7 @@ async function drawAutoPadavConnectingLines(visibleList) {
         const lat2 = parseFloat(targetP.lat);
         const lng2 = parseFloat(targetP.lng);
 
-        // 1. Direct Road route (OSRM ya Offline estimate) tayyar karein
+        // 1. Direct Walking/Pagdandi + Road route (OSRM foot routing ya Offline estimate) tayyar karein
         let directRoadKm = null;
         let directRoadCoords = null;
 
@@ -1939,7 +2024,7 @@ async function drawAutoPadavConnectingLines(visibleList) {
                 directRoadCoords = window.osrmGeometryCache[liveCacheKey];
             } else {
                 try {
-                    const url = `https://router.project-osrm.org/route/v1/driving/${window.yatriLiveCoords.lng},${window.yatriLiveCoords.lat};${lng2},${lat2}?overview=full&geometries=geojson`;
+                    const url = `https://router.project-osrm.org/route/v1/foot/${window.yatriLiveCoords.lng},${window.yatriLiveCoords.lat};${lng2},${lat2}?overview=full&geometries=geojson`;
                     const res = await fetch(url);
                     const data = await res.json();
                     if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
@@ -1968,7 +2053,7 @@ async function drawAutoPadavConnectingLines(visibleList) {
             }
         }
 
-        // 2. Custom route (ya Hybrid Custom+Road) check karein
+        // 2. Custom route (ya Hybrid Custom+Pagdandi/Road) check karein
         const customMatch = findCustomRouteMatch(lat1, lng1, lat2, lng2);
         let customTotalKm = null;
         let customDrawCoords = null;
@@ -1994,20 +2079,20 @@ async function drawAutoPadavConnectingLines(visibleList) {
         const buildTooltip = (kmValue, labelPrefix = '') => {
             const kmText = kmValue ? ` • <b>${kmValue} km</b>` : '';
             const branchTag = labelPrefix ? `<b>[${labelPrefix}]</b> ` : (validTargets.length > 1 ? `<b>[विकल्प ${idx + 1}]</b> ` : '');
-            return `${branchTag}<b>➡️ ${currentOriginPadav.name} ➔ ${targetP.name}</b><br><small>${np.path || currentOriginPadav.sub_route || 'परिक्रमा मार्ग'}${kmText}</small>`;
+            return `${branchTag}<b>➡️ ${currentOriginPadav.name} ➔ ${targetP.name}</b><br><small>${pathStyleInfo.label}${kmText}</small>`;
         };
 
         const primaryStyle = {
-            color: lineColor,
-            weight: 4,
-            opacity: 0.8,
-            dashArray: '8, 8'
+            color: pathStyleInfo.color,
+            weight: 4.5,
+            opacity: 0.85,
+            dashArray: pathStyleInfo.dashArray
         };
 
         const altCustomStyle = {
             color: '#6a1b9a',
             weight: 4,
-            opacity: 0.72,
+            opacity: 0.75,
             dashArray: '5, 9'
         };
 
@@ -2017,7 +2102,6 @@ async function drawAutoPadavConnectingLines(visibleList) {
             const isCustomClearlyShorter = (customTotalKm + 0.3) < directRoadKm;
 
             if (isDirectClearlyShorter) {
-                // Direct road chhota hai -> Direct road mukhya + Custom route dusre vikalp ke roop me dikhayein
                 if (directRoadCoords) {
                     L.polyline(directRoadCoords, primaryStyle)
                         .bindPopup(buildTooltip(directRoadKm, 'छोटा मार्ग'))
@@ -2028,24 +2112,22 @@ async function drawAutoPadavConnectingLines(visibleList) {
                         .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
                         .addTo(window.autoPadavLinkLayer);
                 }
-                hudEntries.push({ target: targetP, liveKm: directRoadKm, routeTagLabel: 'छोटा मार्ग' });
-                hudEntries.push({ target: targetP, liveKm: customTotalKm, routeTagLabel: 'कस्टम मार्ग' });
+                hudEntries.push({ target: targetP, liveKm: directRoadKm, routeTagLabel: 'छोटा मार्ग', pathLabel: pathStyleInfo.label });
+                hudEntries.push({ target: targetP, liveKm: customTotalKm, routeTagLabel: 'कस्टम मार्ग', pathLabel: customMatch?.routeName || 'कस्टम मार्ग' });
             } else if (isCustomClearlyShorter) {
-                // Custom route chhota hai -> Custom route mukhya dikhayein
                 if (customDrawCoords) {
                     L.polyline(customDrawCoords, primaryStyle)
                         .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
                         .addTo(window.autoPadavLinkLayer);
                 }
-                hudEntries.push({ target: targetP, liveKm: customTotalKm });
+                hudEntries.push({ target: targetP, liveKm: customTotalKm, pathLabel: pathStyleInfo.label });
             } else {
-                // Lagbhag barabar hain -> Custom route dikhayein
                 if (customDrawCoords) {
                     L.polyline(customDrawCoords, primaryStyle)
                         .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
                         .addTo(window.autoPadavLinkLayer);
                 }
-                hudEntries.push({ target: targetP, liveKm: customTotalKm });
+                hudEntries.push({ target: targetP, liveKm: customTotalKm, pathLabel: pathStyleInfo.label });
             }
         } else if (customTotalKm !== null) {
             if (customDrawCoords) {
@@ -2053,14 +2135,14 @@ async function drawAutoPadavConnectingLines(visibleList) {
                     .bindPopup(buildTooltip(customTotalKm, customMatch?.routeName || 'कस्टम मार्ग'))
                     .addTo(window.autoPadavLinkLayer);
             }
-            hudEntries.push({ target: targetP, liveKm: customTotalKm });
+            hudEntries.push({ target: targetP, liveKm: customTotalKm, pathLabel: pathStyleInfo.label });
         } else {
             if (directRoadCoords) {
                 L.polyline(directRoadCoords, primaryStyle)
                     .bindPopup(buildTooltip(directRoadKm))
                     .addTo(window.autoPadavLinkLayer);
             }
-            hudEntries.push({ target: targetP, liveKm: directRoadKm });
+            hudEntries.push({ target: targetP, liveKm: directRoadKm, pathLabel: pathStyleInfo.label });
         }
     }
 
@@ -2210,7 +2292,7 @@ function buildPadavPopupHtmlOnDemand(p) {
                 ${p.contact_no ? `<p style="margin:4px 0; font-size:12px;"><b>📞 संपर्क:</b> ${p.contact_person || ''} (<a href="tel:${p.contact_no}">${p.contact_no}</a>)</p>` : ''}
                 ${nextOptionsHtml}
                 ${visitedBtnHtml}
-                <a href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}" target="_blank" style="display:block; text-align:center; background:#1976d2; color:white; padding:6px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:bold; margin-top:8px;">🧭 Google Maps से दिशा देखें</a>
+                <a href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=walking" target="_blank" style="display:block; text-align:center; background:#1976d2; color:white; padding:6px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:bold; margin-top:8px;">🥾 Google Maps पैदल मार्ग देखें</a>
                 ${actionBtnsHtml}
             </div>
         `,
@@ -2404,10 +2486,10 @@ async function handleManualMapClickPoint(lat, lng) {
     }
 
     const prevPt = window.manualDrawnPoints[window.manualDrawnPoints.length - 1];
-    if (statusEl) statusEl.innerHTML = '<span style="color:#0288d1;">⏳ सड़क के अनुसार लाइन जोड़ी जा रही है...</span>';
+    if (statusEl) statusEl.innerHTML = '<span style="color:#0288d1;">⏳ पगडंडी/सड़क के अनुसार लाइन जोड़ी जा रही है...</span>';
 
     try {
-        const url = `https://router.project-osrm.org/route/v1/driving/${prevPt[1]},${prevPt[0]};${lng},${lat}?overview=full&geometries=geojson`;
+        const url = `https://router.project-osrm.org/route/v1/foot/${prevPt[1]},${prevPt[0]};${lng},${lat}?overview=full&geometries=geojson`;
         const res = await fetch(url);
         const data = await res.json();
 
@@ -2471,7 +2553,7 @@ async function saveManualDrawnRoute() {
         : null;
 
     const defaultName = existingRoute ? (existingRoute.route_name || '') : '';
-    const routeName = prompt("इस मार्ग का नाम लिखें (जैसे: ओंकारेश्वर से मोरटक्का मार्ग):", defaultName);
+    const routeName = prompt("इस मार्ग का नाम लिखें (जैसे: ओंकारेश्वर से मोरटक्का पगडंडी):", defaultName);
     if (!routeName) return;
 
     const subRoute = document.getElementById('subRouteFilter').value !== 'all'
