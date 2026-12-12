@@ -1,10 +1,10 @@
 // =========================================================
-// PARIKRAMAPATH - AUTOMATIC OFFLINE MANAGER + DAY-WISE EDITABLE & DELETABLE YATRA DIARY
+// PARIKRAMAPATH - USER-ISOLATED OFFLINE MANAGER + DAY-WISE EDITABLE & DELETABLE YATRA DIARY
 // =========================================================
 
 window.ParikramaOffline = (function() {
     const DB_NAME = 'ParikramapathOfflineDB';
-    const DB_VERSION = 2;
+    const DB_VERSION = 3;
     const STORE_YATRAS = 'yatras_pack';
     const STORE_OUTBOX = 'offline_outbox';
     const STORE_DIARIES = 'yatra_day_diaries';
@@ -14,6 +14,33 @@ window.ParikramaOffline = (function() {
     let isPreCachingTiles = false;
     let lastAutoGpsPt = null;
     let lastAutoGpsDate = null;
+
+    function getCurrentDiaryOwnerId() {
+        if (window.currentUser && window.currentUser.id) {
+            return String(window.currentUser.id);
+        }
+        try {
+            let vid = localStorage.getItem('parikrama_guest_visitor_id');
+            if (!vid) {
+                vid = 'guest_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now();
+                localStorage.setItem('parikrama_guest_visitor_id', vid);
+            }
+            return vid;
+        } catch (e) {
+            return 'guest_local';
+        }
+    }
+
+    function getDefaultYatriDisplayName() {
+        if (window.currentProfile && window.currentProfile.full_name) {
+            return window.currentProfile.full_name.trim();
+        }
+        try {
+            return (localStorage.getItem('pp_diary_yatri_name') || '').trim();
+        } catch (e) {
+            return '';
+        }
+    }
 
     function openDB() {
         return new Promise((resolve, reject) => {
@@ -226,22 +253,32 @@ window.ParikramaOffline = (function() {
     }
 
     // =========================================================
-    // 3. DAY-WISE AUTOMATIC + EDITABLE + DELETABLE JOURNEY DIARY
+    // 3. USER-ISOLATED DAY-WISE AUTOMATIC + EDITABLE + DELETABLE DIARY
     // =========================================================
     async function getAllSavedDiaries() {
         try {
             const db = await openDB();
+            const currentOwner = getCurrentDiaryOwnerId();
+            const isLoggedIn = !!(window.currentUser && window.currentUser.id);
+
             return new Promise((resolve) => {
                 const tx = db.transaction(STORE_DIARIES, 'readonly');
                 const req = tx.objectStore(STORE_DIARIES).getAll();
                 req.onsuccess = () => {
-                    const all = Array.isArray(req.result) ? req.result : [];
-                    all.sort((a, b) => {
+                    const rawAll = Array.isArray(req.result) ? req.result : [];
+                    const mine = rawAll.filter(item => {
+                        if (item.owner_id) {
+                            return String(item.owner_id) === currentOwner;
+                        }
+                        return !isLoggedIn;
+                    });
+
+                    mine.sort((a, b) => {
                         const dA = (a.diary_date || '').localeCompare(b.diary_date || '');
                         if (dA !== 0) return dA;
                         return (parseInt(a.day_number, 10) || 1) - (parseInt(b.day_number, 10) || 1);
                     });
-                    resolve(all);
+                    resolve(mine);
                 };
                 req.onerror = () => resolve([]);
             });
@@ -254,16 +291,18 @@ window.ParikramaOffline = (function() {
         try {
             const all = await getAllSavedDiaries();
             if (!yatraId) return all;
-            const filtered = all
+            return all
                 .filter(d => String(d.yatra_id) === String(yatraId))
                 .sort((a, b) => (parseInt(a.day_number, 10) || 1) - (parseInt(b.day_number, 10) || 1));
-            return filtered.length > 0 ? filtered : all;
         } catch (e) {
             return [];
         }
     }
 
     async function saveDiaryEntryRecord(entryObj) {
+        if (!entryObj.owner_id) {
+            entryObj.owner_id = getCurrentDiaryOwnerId();
+        }
         const db = await openDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_DIARIES, 'readwrite');
@@ -304,22 +343,21 @@ window.ParikramaOffline = (function() {
 
     async function syncRemoteDiariesToLocal(yatraObj = null) {
         if (!navigator.onLine || typeof supabaseClient === 'undefined') return;
+        const currentOwner = getCurrentDiaryOwnerId();
+
         try {
             let query = supabaseClient
                 .from('yatra_diaries')
                 .select('*')
                 .order('day_number', { ascending: true })
-                .limit(50);
+                .limit(60);
 
             if (window.currentUser && window.currentUser.id) {
                 query = query.eq('user_id', window.currentUser.id);
             } else {
-                const savedName = (localStorage.getItem('pp_diary_yatri_name') || '').trim();
-                if (savedName) {
-                    query = query.eq('yatri_name', savedName);
-                } else if (yatraObj && yatraObj.id) {
-                    query = query.eq('yatra_id', String(yatraObj.id));
-                }
+                const savedName = getDefaultYatriDisplayName();
+                if (!savedName) return;
+                query = query.eq('yatri_name', savedName);
             }
 
             const { data, error } = await query;
@@ -332,13 +370,13 @@ window.ParikramaOffline = (function() {
                 const yId = String(row.yatra_id || (yatraObj && yatraObj.id) || 'general');
                 const dDate = row.diary_date || getTodayDateStr();
                 const dayNum = parseInt(row.day_number, 10) || 1;
-                const sig = `${yId}_${dayNum}_${dDate}`;
+                const sig = `${currentOwner}_${yId}_${dayNum}_${dDate}`;
 
                 if (deletedSigs.includes(sig) || (row.id && deletedSigs.includes(`id_${row.id}`))) {
                     continue;
                 }
 
-                const dKey = `${yId}_${dDate}_day${dayNum}`;
+                const dKey = `${currentOwner}_${yId}_${dDate}_day${dayNum}`;
 
                 const localMatch = existingAll.find(x =>
                     x.diary_key === dKey ||
@@ -360,8 +398,9 @@ window.ParikramaOffline = (function() {
                 const merged = {
                     ...(localMatch || {}),
                     diary_key: localMatch ? localMatch.diary_key : dKey,
+                    owner_id: currentOwner,
                     remote_id: row.id || (localMatch && localMatch.remote_id) || null,
-                    yatri_name: row.yatri_name || (localMatch && localMatch.yatri_name) || '',
+                    yatri_name: row.yatri_name || (localMatch && localMatch.yatri_name) || getDefaultYatriDisplayName(),
                     yatra_id: yId,
                     yatra_name: row.yatra_name || (yatraObj && (yatraObj.name_hi || yatraObj.name)) || 'यात्रा',
                     day_number: dayNum,
@@ -387,9 +426,10 @@ window.ParikramaOffline = (function() {
     async function ensureTodayDiaryEntry(yatraObj, fallbackStartName = '') {
         if (!yatraObj || !yatraObj.id) return null;
         const today = getTodayDateStr();
+        const currentOwner = getCurrentDiaryOwnerId();
         const existingList = await getDiariesForYatra(yatraObj.id);
         const yatraOnly = existingList.filter(d => String(d.yatra_id) === String(yatraObj.id));
-        const key = `${yatraObj.id}_${today}_day${yatraOnly.length + 1}`;
+        const key = `${currentOwner}_${yatraObj.id}_${today}_day${yatraOnly.length + 1}`;
         let todayRec = yatraOnly.find(d => d.diary_date === today);
 
         if (!todayRec) {
@@ -400,6 +440,8 @@ window.ParikramaOffline = (function() {
 
             todayRec = {
                 diary_key: key,
+                owner_id: currentOwner,
+                yatri_name: getDefaultYatriDisplayName(),
                 yatra_id: String(yatraObj.id),
                 yatra_name: yatraObj.name_hi || yatraObj.name,
                 day_number: yatraOnly.length + 1,
@@ -584,13 +626,19 @@ window.ParikramaOffline = (function() {
 
         const finalPhotos = uploadedUrls.slice(0, 2);
 
-        const { data: existingRows } = await supabaseClient
+        let existingQuery = supabaseClient
             .from('yatra_diaries')
             .select('id, photo_urls')
             .eq('yatra_id', p.yatra_id)
-            .eq('yatri_name', p.yatri_name)
-            .eq('day_number', p.day_number)
-            .order('created_at', { ascending: false });
+            .eq('day_number', p.day_number);
+
+        if (p.user_id) {
+            existingQuery = existingQuery.eq('user_id', p.user_id);
+        } else {
+            existingQuery = existingQuery.eq('yatri_name', p.yatri_name);
+        }
+
+        const { data: existingRows } = await existingQuery.order('created_at', { ascending: false });
 
         const row = {
             user_id: p.user_id || null,
@@ -669,17 +717,18 @@ window.ParikramaOffline = (function() {
             return;
         }
 
+        const currentOwner = getCurrentDiaryOwnerId();
         const yId = String(rec.yatra_id || '');
         const dayNum = parseInt(rec.day_number, 10) || 1;
         const dDate = rec.diary_date || '';
-        markDiarySignatureDeleted(`${yId}_${dayNum}_${dDate}`);
+        markDiarySignatureDeleted(`${currentOwner}_${yId}_${dayNum}_${dDate}`);
         if (rec.remote_id) {
             markDiarySignatureDeleted(`id_${rec.remote_id}`);
         }
 
         await deleteDiaryEntryFromLocalDB(diaryKey);
 
-        const yatriName = (rec.yatri_name || localStorage.getItem('pp_diary_yatri_name') || '').trim();
+        const yatriName = (rec.yatri_name || getDefaultYatriDisplayName()).trim();
         const delPayload = {
             remote_id: rec.remote_id || null,
             user_id: window.currentUser ? window.currentUser.id : null,
@@ -721,10 +770,11 @@ window.ParikramaOffline = (function() {
         const totalKmWalked = diaries.reduce((sum, d) => sum + (parseFloat(d.distance_km) || 0), 0).toFixed(1);
         const firstDay = diaries[0];
         const lastDay = diaries[diaries.length - 1];
+        const ownerName = getDefaultYatriDisplayName() || 'अतिथि परिक्रमावासी';
 
         let html = `
             <div style="background:${navigator.onLine ? '#e8f5e9' : '#fff3e0'}; padding:9px 11px; border-radius:8px; margin-bottom:10px; border-left:4px solid ${navigator.onLine ? '#2e7d32' : '#ef6c00'}; font-size:12px;">
-                <b>${navigator.onLine ? '🟢 ऑनलाइन (Auto-Sync + Offline Safe)' : '🟠 ऑफ़लाइन मोड (बिना नेटवर्क के काम कर रहा है)'}</b><br>
+                <b>${navigator.onLine ? '🟢 ऑनलाइन (Auto-Sync + Offline Safe)' : '🟠 ऑफ़लाइन मोड (बिना नेटवर्क के काम कर रहा है)'}</b> • <span style="color:#1b5e20;">👤 <b>${ownerName}</b> की निजी डायरी</span><br>
                 <span style="color:#555;">फोन में सुरक्षित यात्राएं: <b>${savedPacks.length}</b> • कुल दिन: <b>${diaries.length}</b> • कुल दूरी: <b>${totalKmWalked} km</b></span>
             </div>
         `;
@@ -861,9 +911,7 @@ window.ParikramaOffline = (function() {
             .map(p => `<option value="${p.name}">`)
             .join('');
 
-        const defaultName = (window.currentProfile && window.currentProfile.full_name)
-            ? window.currentProfile.full_name
-            : (rec.yatri_name || localStorage.getItem('pp_diary_yatri_name') || '');
+        const defaultName = getDefaultYatriDisplayName() || (rec.yatri_name || '');
 
         editorBox.style.display = 'block';
         editorBox.innerHTML = `
@@ -895,7 +943,6 @@ window.ParikramaOffline = (function() {
                 </div>
             </div>
 
-            <!-- START AUR NIGHT HALT KE BEECH 2-4 POINTS ADD KARNE KA SECTION -->
             <div style="background:#fff8e1; border:1px dashed #ffb300; border-radius:8px; padding:8px; margin-bottom:6px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
                     <span style="font-size:11.5px; font-weight:bold; color:#e65100;">🍵 रास्ते के पड़ाव / चाय-भोजन (2–4 Points):</span>
@@ -974,6 +1021,7 @@ window.ParikramaOffline = (function() {
             }
         });
 
+        rec.owner_id = getCurrentDiaryOwnerId();
         rec.yatri_name = yatriName;
         rec.diary_date = document.getElementById('editDiaryDate')?.value || rec.diary_date;
         rec.distance_km = parseFloat(document.getElementById('editDiaryKm')?.value) || 0;
