@@ -332,7 +332,6 @@ window.ParikramaDiaryBlog = (function() {
                </div>`
             : '';
 
-        // Sirf isi ek parikramawasi ki isi yatra ke baaki din dikhayein
         const sameYatriOtherDays = (allDiaries || [])
             .filter(item => String(item.id) !== String(diary.id) && isSameYatriJourney(item, diary))
             .sort((a, b) => (parseInt(a.day_number, 10) || 1) - (parseInt(b.day_number, 10) || 1));
