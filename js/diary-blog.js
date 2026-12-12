@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - SEPARATE YATRA DIARY BLOGPOST, SHARE & SEO MODULE
+// PARIKRAMAPATH - PER-YATRI SEPARATE DIARY BLOGPOST, SHARE & SEO MODULE
 // URL Pattern: /diary/<user>/<yatra>/<day>
 // =========================================================
 
@@ -32,6 +32,53 @@ window.ParikramaDiaryBlog = (function() {
             .replace(/^_+|_+$/g, '');
 
         return cleaned || 'yatra';
+    }
+
+    function getYatriGroupKey(diary) {
+        const uKey = diary?.user_id
+            ? `uid_${String(diary.user_id).trim()}`
+            : `name_${slugifyPart(diary?.yatri_name) || 'yatri'}`;
+        const yKey = slugifyPart(diary?.yatra_name) || String(diary?.yatra_id || 'yatra');
+        return `${uKey}__${yKey}`;
+    }
+
+    function isSameYatriJourney(diaryA, diaryB) {
+        if (!diaryA || !diaryB) return false;
+        if (diaryA.user_id && diaryB.user_id) {
+            return String(diaryA.user_id) === String(diaryB.user_id) &&
+                   slugifyPart(diaryA.yatra_name) === slugifyPart(diaryB.yatra_name);
+        }
+        return slugifyPart(diaryA.yatri_name) === slugifyPart(diaryB.yatri_name) &&
+               slugifyPart(diaryA.yatra_name) === slugifyPart(diaryB.yatra_name);
+    }
+
+    function groupDiariesByYatri(diaries) {
+        const groupsMap = new Map();
+        for (const d of (diaries || [])) {
+            const gKey = getYatriGroupKey(d);
+            if (!groupsMap.has(gKey)) {
+                groupsMap.set(gKey, {
+                    groupKey: gKey,
+                    yatri_name: d.yatri_name || 'परिक्रमावासी',
+                    yatra_name: d.yatra_name || 'परिक्रमा यात्रा',
+                    user_id: d.user_id || null,
+                    entries: []
+                });
+            }
+            groupsMap.get(gKey).entries.push(d);
+        }
+
+        return Array.from(groupsMap.values()).map(g => {
+            g.entries.sort((a, b) => (parseInt(a.day_number, 10) || 1) - (parseInt(b.day_number, 10) || 1));
+            const totalKm = g.entries.reduce((sum, item) => sum + (parseFloat(item.distance_km) || 0), 0);
+            const latestEntry = g.entries[g.entries.length - 1];
+            return {
+                ...g,
+                totalDays: g.entries.length,
+                totalKm: parseFloat(totalKm.toFixed(1)),
+                latestEntry
+            };
+        });
     }
 
     function parseDiaryTimeAndStops(diary) {
@@ -285,19 +332,16 @@ window.ParikramaDiaryBlog = (function() {
                </div>`
             : '';
 
+        // Sirf isi ek parikramawasi ki isi yatra ke baaki din dikhayein
         const sameYatriOtherDays = (allDiaries || [])
-            .filter(item =>
-                String(item.id) !== String(diary.id) &&
-                slugifyPart(item.yatri_name) === slugifyPart(diary.yatri_name) &&
-                slugifyPart(item.yatra_name) === slugifyPart(diary.yatra_name)
-            )
+            .filter(item => String(item.id) !== String(diary.id) && isSameYatriJourney(item, diary))
             .sort((a, b) => (parseInt(a.day_number, 10) || 1) - (parseInt(b.day_number, 10) || 1));
 
         const otherDaysHtml = sameYatriOtherDays.length > 0
             ? `
                 <div style="margin-top:16px; padding-top:12px; border-top:1px dashed #c5e1a5;">
                     <h3 style="margin:0 0 8px 0; font-size:15px; color:#1b5e20;">
-                        📚 ${diary.yatri_name} के अन्य दिन के अनुभव (${diary.yatra_name}):
+                        📚 ${diary.yatri_name} की अपनी डायरी के अन्य दिन (${diary.yatra_name}):
                     </h3>
                     <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:8px;">
                         ${sameYatriOtherDays.map(other => {
@@ -320,9 +364,14 @@ window.ParikramaDiaryBlog = (function() {
         container.innerHTML = `
             <article style="background:#ffffff; border:2px solid #ff9800; border-radius:14px; padding:15px; box-shadow:0 4px 14px rgba(0,0,0,0.08);">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                    <button type="button" onclick="ParikramaDiaryBlog.closeBlogPostView()" style="background:#fff3e0; color:#d84315; border:1px solid #ffb74d; padding:5px 10px; border-radius:6px; font-weight:bold; font-size:12px; cursor:pointer;">
-                        ← सभी डायरी / वापस जाएं
-                    </button>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" onclick="ParikramaDiaryBlog.openYatriDiaryProfile('${encodeURIComponent(getYatriGroupKey(diary))}')" style="background:#e8f5e9; color:#1b5e20; border:1px solid #a5d6a7; padding:5px 10px; border-radius:6px; font-weight:bold; font-size:12px; cursor:pointer;">
+                            👤 ${diary.yatri_name} की पूरी डायरी
+                        </button>
+                        <button type="button" onclick="ParikramaDiaryBlog.closeBlogPostView()" style="background:#fff3e0; color:#d84315; border:1px solid #ffb74d; padding:5px 10px; border-radius:6px; font-weight:bold; font-size:12px; cursor:pointer;">
+                            ← सभी परिक्रमावासी
+                        </button>
+                    </div>
                     <div style="display:flex; gap:6px;">
                         <button type="button" onclick="shareDiaryPost('${diary.id}')" style="background:#2e7d32; color:#fff; border:none; padding:5px 10px; border-radius:6px; font-weight:bold; font-size:12px; cursor:pointer;">
                             📤 शेयर करें
@@ -359,12 +408,64 @@ window.ParikramaDiaryBlog = (function() {
         container.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
+    async function openYatriDiaryProfile(encodedGroupKey) {
+        const groupKey = decodeURIComponent(encodedGroupKey);
+        const container = ensureContainer();
+        if (!container) return;
+
+        const diaries = await fetchDiariesForBlog(false, true);
+        const groups = groupDiariesByYatri(diaries);
+        const grp = groups.find(g => g.groupKey === groupKey);
+        if (!grp) return;
+
+        container.style.display = 'block';
+        container.innerHTML = `
+            <div style="background:#ffffff; border:2px solid #2e7d32; border-radius:14px; padding:14px; box-shadow:0 4px 14px rgba(0,0,0,0.08);">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+                    <button type="button" onclick="ParikramaDiaryBlog.openDiaryHub()" style="background:#e8f5e9; color:#1b5e20; border:1px solid #a5d6a7; padding:5px 10px; border-radius:6px; font-weight:bold; font-size:12px; cursor:pointer;">
+                        ← सभी परिक्रमावासियों की सूची
+                    </button>
+                    <button type="button" onclick="ParikramaDiaryBlog.closeBlogPostView()" style="background:#eee; color:#333; border:none; padding:4px 9px; border-radius:5px; cursor:pointer; font-size:11.5px; font-weight:bold;">✖ बंद करें</button>
+                </div>
+
+                <div style="background:#fff8e1; border-left:4px solid #ff9800; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
+                    <h2 style="margin:0 0 3px 0; font-size:18px; color:#d84315;">🚩 ${grp.yatri_name} की निजी यात्रा डायरी</h2>
+                    <div style="font-size:12px; color:#444;">
+                        <b>यात्रा:</b> ${grp.yatra_name} • <b>कुल दिन:</b> ${grp.totalDays} • <b>कुल दूरी:</b> ${grp.totalKm} km
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(235px, 1fr)); gap:10px;">
+                    ${grp.entries.map(d => {
+                        const dayNum = parseInt(d.day_number, 10) || 1;
+                        return `
+                            <article style="background:#f9fbe7; border:1px solid #c5e1a5; border-radius:10px; padding:10px;">
+                                <div style="font-weight:bold; font-size:13.5px; color:#1b5e20; cursor:pointer;" onclick="ParikramaDiaryBlog.openDiaryById('${d.id}')">
+                                    Day ${dayNum} • 📅 ${d.diary_date || ''}
+                                </div>
+                                <div style="font-size:11.5px; color:#555; margin:2px 0 6px 0;">
+                                    🚶 ${d.start_place || '-'} ➔ 🛌 ${d.night_halt || '-'} (${d.distance_km || 0} km)
+                                </div>
+                                <p style="margin:0 0 8px 0; font-size:12.5px; color:#333; line-height:1.5;">${(d.experience_text || '').slice(0, 110)}${(d.experience_text || '').length > 110 ? '...' : ''}</p>
+                                <div style="display:flex; gap:6px;">
+                                    <button type="button" onclick="ParikramaDiaryBlog.openDiaryById('${d.id}')" style="flex:1; background:#2e7d32; color:#fff; border:none; padding:5px; border-radius:5px; font-size:11.5px; font-weight:bold; cursor:pointer;">📖 Day ${dayNum} पढ़ें</button>
+                                    <button type="button" onclick="shareDiaryPost('${d.id}')" style="background:#ff5722; color:#fff; border:none; padding:5px 8px; border-radius:5px; font-size:11.5px; font-weight:bold; cursor:pointer;">📤</button>
+                                </div>
+                            </article>
+                        `;
+                    }).join('')}
+                </div>
+            </div>
+        `;
+        container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
     async function renderDiaryHubList() {
         const container = ensureContainer();
         if (!container) return;
 
         container.style.display = 'block';
-        container.innerHTML = `<div style="background:#f9fbe7; border:1.5px solid #c5e1a5; border-radius:12px; padding:12px; font-size:13px;">⏳ यात्रियों की डायरियाँ लोड हो रही हैं...</div>`;
+        container.innerHTML = `<div style="background:#f9fbe7; border:1.5px solid #c5e1a5; border-radius:12px; padding:12px; font-size:13px;">⏳ परिक्रमावासियों की डायरियाँ लोड हो रही हैं...</div>`;
 
         const diaries = await fetchDiariesForBlog(true, false);
         if (!diaries || diaries.length === 0) {
@@ -380,25 +481,34 @@ window.ParikramaDiaryBlog = (function() {
             return;
         }
 
+        const yatriGroups = groupDiariesByYatri(diaries);
+
         container.innerHTML = `
             <div style="background:#f9fbe7; border:1.5px solid #c5e1a5; border-radius:12px; padding:12px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <h2 style="margin:0; font-size:16px; color:#2e7d32;">📖 यात्रियों की यात्रा डायरी (Yatra Diaries)</h2>
+                    <h2 style="margin:0; font-size:16px; color:#2e7d32;">📖 परिक्रमावासियों की अपनी-अपनी यात्रा डायरी</h2>
                     <button type="button" onclick="ParikramaDiaryBlog.closeBlogPostView()" style="background:#e0e0e0; color:#222; border:none; padding:4px 9px; border-radius:5px; cursor:pointer; font-size:11.5px; font-weight:bold;">✖ बंद करें</button>
                 </div>
                 <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(235px, 1fr)); gap:10px;">
-                    ${diaries.map(d => {
-                        const dayNum = parseInt(d.day_number, 10) || 1;
+                    ${yatriGroups.map(grp => {
+                        const latest = grp.latestEntry || {};
+                        const latestDay = parseInt(latest.day_number, 10) || grp.totalDays || 1;
+                        const safeGrpKey = encodeURIComponent(grp.groupKey);
                         return `
-                            <article style="background:#ffffff; border:1px solid #dcedc8; border-radius:10px; padding:10px;">
-                                <div style="font-weight:bold; font-size:13.5px; color:#d84315; cursor:pointer;" onclick="ParikramaDiaryBlog.openDiaryById('${d.id}')">
-                                    🚩 ${d.yatri_name} — ${d.yatra_name} | Day ${dayNum}
+                            <article style="background:#ffffff; border:1px solid #dcedc8; border-left:4px solid #ff5722; border-radius:10px; padding:10px;">
+                                <div style="font-weight:bold; font-size:14px; color:#d84315; cursor:pointer;" onclick="ParikramaDiaryBlog.openYatriDiaryProfile('${safeGrpKey}')">
+                                    🚩 ${grp.yatri_name}
                                 </div>
-                                <div style="font-size:11px; color:#666; margin:2px 0 6px 0;">📅 ${d.diary_date || ''} • 📏 ${d.distance_km || 0} km</div>
-                                <p style="margin:0 0 8px 0; font-size:12.5px; color:#333; line-height:1.5;">${(d.experience_text || '').slice(0, 110)}${(d.experience_text || '').length > 110 ? '...' : ''}</p>
+                                <div style="font-size:11.5px; color:#1b5e20; font-weight:bold; margin:2px 0;">
+                                    ${grp.yatra_name}
+                                </div>
+                                <div style="font-size:11px; color:#666; margin-bottom:6px;">
+                                    📅 ${grp.totalDays} दिन • 📏 कुल ${grp.totalKm} km • Day ${latestDay} तक
+                                </div>
+                                <p style="margin:0 0 8px 0; font-size:12.5px; color:#333; line-height:1.5;">${(latest.experience_text || `${latest.start_place || ''} ➔ ${latest.night_halt || ''}`).slice(0, 105)}${(latest.experience_text || '').length > 105 ? '...' : ''}</p>
                                 <div style="display:flex; gap:6px;">
-                                    <button type="button" onclick="ParikramaDiaryBlog.openDiaryById('${d.id}')" style="flex:1; background:#ff5722; color:#fff; border:none; padding:5px; border-radius:5px; font-size:11.5px; font-weight:bold; cursor:pointer;">📖 पूरा पढ़ें</button>
-                                    <button type="button" onclick="shareDiaryPost('${d.id}')" style="background:#2e7d32; color:#fff; border:none; padding:5px 8px; border-radius:5px; font-size:11.5px; font-weight:bold; cursor:pointer;">📤</button>
+                                    <button type="button" onclick="ParikramaDiaryBlog.openYatriDiaryProfile('${safeGrpKey}')" style="flex:1; background:#ff5722; color:#fff; border:none; padding:6px; border-radius:5px; font-size:11.5px; font-weight:bold; cursor:pointer;">📓 पूरी डायरी खोलें</button>
+                                    <button type="button" onclick="shareDiaryPost('${latest.id}')" style="background:#2e7d32; color:#fff; border:none; padding:6px 8px; border-radius:5px; font-size:11.5px; font-weight:bold; cursor:pointer;">📤</button>
                                 </div>
                             </article>
                         `;
@@ -476,6 +586,7 @@ window.ParikramaDiaryBlog = (function() {
 
     return {
         openDiaryHub,
+        openYatriDiaryProfile,
         openDiaryById,
         closeBlogPostView,
         buildDiaryCleanPath,
