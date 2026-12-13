@@ -131,8 +131,9 @@ window.setManualStartPadav = function(padavId) {
     if (!found) return;
 
     window.selectedStartPadav = found;
-    window.focusedOriginPadavId = found.id;
-    window.passedPadavIds.delete(found.id);
+    // Starting point set hone ke baad focus/origin GPS ke hisab se aage chale, bar-bar start point na dikhe
+    window.focusedOriginPadavId = null;
+    window.passedPadavIds.add(found.id);
     window.abandonedBranchIds.delete(found.id);
     window.isExplicitlyChangingStartPoint = false;
     saveUserStartPadavLocal(window.activeYatra, found);
@@ -145,7 +146,7 @@ window.setManualStartPadav = function(padavId) {
     if (badgeEl) badgeEl.innerText = found.name;
 
     renderIsolatedPadavs(window.activeYatraPadavs, true);
-    alert(`🚩 "${found.name}" को आपका स्थायी प्रारंभिक पड़ाव लॉक कर दिया गया है।`);
+    alert(`🚩 "${found.name}" प्रारंभिक पड़ाव सेट हो गया है। अब आगे की दूरी आपकी GPS लोकेशन के अनुसार दिखेगी।`);
 };
 
 // ---------------------------------------------------------
@@ -1236,10 +1237,24 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
 
     hud.style.display = 'block';
 
+    const hasLiveGps = !!(window.yatriLiveCoords && window.yatriLiveCoords.lat && window.yatriLiveCoords.lng);
+    const originLat = hasLiveGps ? parseFloat(window.yatriLiveCoords.lat) : parseFloat(originPadav.lat);
+    const originLng = hasLiveGps ? parseFloat(window.yatriLiveCoords.lng) : parseFloat(originPadav.lng);
+
     const rowsHtml = targetEntries.map((item, idx) => {
-        const kmVal = (item.liveKm !== null && item.liveKm !== undefined)
-            ? item.liveKm
-            : getOfflineEstimatedPathKm(originPadav.lat, originPadav.lng, item.target.lat, item.target.lng);
+        let kmVal = item.liveKm;
+        if (hasLiveGps && item.target && item.target.lat && item.target.lng) {
+            const liveCacheKey = `live_dist_popup_${item.target.id}`;
+            const customKm = getCustomRouteKmBetween(originLat, originLng, parseFloat(item.target.lat), parseFloat(item.target.lng));
+            const cachedRoadKm = window.osrmDistanceCache[liveCacheKey] || null;
+            if (customKm !== null && cachedRoadKm !== null) kmVal = Math.min(customKm, cachedRoadKm);
+            else if (cachedRoadKm !== null) kmVal = cachedRoadKm;
+            else if (customKm !== null) kmVal = customKm;
+            else kmVal = getOfflineEstimatedPathKm(originLat, originLng, parseFloat(item.target.lat), parseFloat(item.target.lng));
+        } else if (kmVal === null || kmVal === undefined) {
+            kmVal = getOfflineEstimatedPathKm(originPadav.lat, originPadav.lng, item.target.lat, item.target.lng);
+        }
+
         const kmStr = kmVal ? `<b>${kmVal} km</b>` : '<span>मार्ग पर</span>';
         const prefix = item.routeTagLabel
             ? `${item.routeTagLabel}: `
@@ -1273,9 +1288,13 @@ function updateLiveNavigationHud(originPadav, targetEntries) {
         `;
     }).join('');
 
+    const headerLabel = hasLiveGps
+        ? `📍 आपकी GPS लोकेशन से आगे (${originPadav.name})`
+        : `🚩 वर्तमान चरण: <b>${originPadav.name}</b>`;
+
     hud.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; color:#bbdefb; margin-bottom:3px;">
-            <span>🚩 वर्तमान चरण: <b>${originPadav.name}</b></span>
+            <span>${headerLabel}</span>
             <span style="opacity:0.85; font-size:12px;" title="खींचकर कहीं भी ले जाएं">⠿</span>
         </div>
         ${rowsHtml}
@@ -1634,6 +1653,7 @@ function resolveSingleActiveOriginPadav(visibleList) {
     const yatraName = (window.activeYatra?.name || '').toLowerCase();
     const isNarmadaParikrama = yatraSlug.includes('narmada') || yatraName.includes('narmada');
 
+    // Starting point set hone ke baad jab Live GPS mile, to bar-bar starting point se nahi balki GPS se aage ki sthiti lein
     if (window.yatriLiveCoords && window.yatriLiveCoords.lat && window.yatriLiveCoords.lng) {
         const uLat = parseFloat(window.yatriLiveCoords.lat);
         const uLng = parseFloat(window.yatriLiveCoords.lng);
@@ -1808,6 +1828,9 @@ async function initAndLoadIsolatedMap() {
 
     if (window.selectedStartPadav) {
         saveUserStartPadavLocal(window.activeYatra, window.selectedStartPadav);
+        if (window.yatriLiveCoords) {
+            window.passedPadavIds.add(window.selectedStartPadav.id);
+        }
     } else {
         const savedStart = getSavedUserStartPadavLocal(window.activeYatra);
         if (savedStart) {
@@ -2173,7 +2196,7 @@ async function drawAutoPadavConnectingLines(visibleList) {
 }
 
 // =========================================================
-// LIVE GPS DISTANCE FROM USER TO ANY SELECTED PADAV
+// LIVE GPS DISTANCE FROM USER TO SELECTED PADAV
 // =========================================================
 function getLiveDistanceFromMeHtml(p) {
     if (!p || !p.lat || !p.lng) return '';
@@ -2181,7 +2204,7 @@ function getLiveDistanceFromMeHtml(p) {
     if (!window.yatriLiveCoords || !window.yatriLiveCoords.lat || !window.yatriLiveCoords.lng) {
         return `
             <div style="background:#e3f2fd; border:1px solid #90caf9; color:#0d47a1; padding:5px 8px; border-radius:6px; margin:6px 0; font-size:11.5px; display:flex; justify-content:space-between; align-items:center;">
-                <span>📍 आपकी लोकेशन से दूरी:</span>
+                <span>📍 आपकी लोकेशन से यहाँ की दूरी:</span>
                 <button type="button" onclick="locateMyCurrentPosition()" style="background:#1565c0; color:#fff; border:none; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">🎯 GPS चालू करें</button>
             </div>
         `;
@@ -2220,7 +2243,7 @@ function getLiveDistanceFromMeHtml(p) {
 
     return `
         <div style="background:#e3f2fd; border-left:3px solid #1565c0; color:#0d47a1; padding:5px 8px; border-radius:5px; margin:6px 0; font-size:12px; display:flex; justify-content:space-between; align-items:center;">
-            <span>📍 <b>आपसे दूरी:</b></span>
+            <span>📍 <b>आपकी लोकेशन से यहाँ की दूरी:</b></span>
             <span id="live_dist_from_me_${p.id}" style="background:#1565c0; color:#fff; padding:2px 7px; border-radius:4px; font-weight:bold; font-size:11.5px;">
                 ${distBadgeText}
             </span>
@@ -2289,7 +2312,7 @@ function buildPadavPopupHtmlOnDemand(p) {
         : '';
 
     const startTag = isStart
-        ? `<div style="background:#2e7d32; color:white; padding:4px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">🚩 आपका प्रारंभिक पड़ाव</div>`
+        ? `<div style="background:#2e7d32; color:white; padding:4px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">🚩 प्रारंभिक पड़ाव (Set)</div>`
         : `<button type="button" onclick="setManualStartPadav('${p.id}')" style="width:100%; background:#e8f5e9; color:#1b5e20; border:1px solid #a5d6a7; padding:4px 6px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:6px; cursor:pointer;">🚩 इसे प्रारंभिक पड़ाव (Start) बनाएं</button>`;
 
     const liveDistFromMeHtml = getLiveDistanceFromMeHtml(p);
