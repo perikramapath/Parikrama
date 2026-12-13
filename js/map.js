@@ -2173,6 +2173,104 @@ async function drawAutoPadavConnectingLines(visibleList) {
 }
 
 // =========================================================
+// LIVE GPS DISTANCE FROM USER TO ANY SELECTED PADAV
+// =========================================================
+function getLiveDistanceFromMeHtml(p) {
+    if (!p || !p.lat || !p.lng) return '';
+
+    if (!window.yatriLiveCoords || !window.yatriLiveCoords.lat || !window.yatriLiveCoords.lng) {
+        return `
+            <div style="background:#e3f2fd; border:1px solid #90caf9; color:#0d47a1; padding:5px 8px; border-radius:6px; margin:6px 0; font-size:11.5px; display:flex; justify-content:space-between; align-items:center;">
+                <span>📍 आपकी लोकेशन से दूरी:</span>
+                <button type="button" onclick="locateMyCurrentPosition()" style="background:#1565c0; color:#fff; border:none; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">🎯 GPS चालू करें</button>
+            </div>
+        `;
+    }
+
+    const uLat = parseFloat(window.yatriLiveCoords.lat);
+    const uLng = parseFloat(window.yatriLiveCoords.lng);
+    const pLat = parseFloat(p.lat);
+    const pLng = parseFloat(p.lng);
+
+    const straightMeters = getDistanceInMeters(uLat, uLng, pLat, pLng);
+    let distBadgeText = '';
+
+    if (straightMeters < 60) {
+        distBadgeText = 'आप यहीं पर हैं (< 60m)';
+    } else {
+        const liveCacheKey = `live_dist_popup_${p.id}`;
+        const customKm = getCustomRouteKmBetween(uLat, uLng, pLat, pLng);
+        const cachedRoadKm = window.osrmDistanceCache[liveCacheKey] || null;
+
+        let bestKm = null;
+        if (customKm !== null && cachedRoadKm !== null) {
+            bestKm = Math.min(customKm, cachedRoadKm);
+        } else if (cachedRoadKm !== null) {
+            bestKm = cachedRoadKm;
+        } else if (customKm !== null) {
+            bestKm = customKm;
+        } else {
+            bestKm = getOfflineEstimatedPathKm(uLat, uLng, pLat, pLng);
+        }
+
+        distBadgeText = straightMeters < 1000
+            ? `${Math.round(straightMeters)} मीटर (~${bestKm} km)`
+            : `${bestKm} km`;
+    }
+
+    return `
+        <div style="background:#e3f2fd; border-left:3px solid #1565c0; color:#0d47a1; padding:5px 8px; border-radius:5px; margin:6px 0; font-size:12px; display:flex; justify-content:space-between; align-items:center;">
+            <span>📍 <b>आपसे दूरी:</b></span>
+            <span id="live_dist_from_me_${p.id}" style="background:#1565c0; color:#fff; padding:2px 7px; border-radius:4px; font-weight:bold; font-size:11.5px;">
+                ${distBadgeText}
+            </span>
+        </div>
+    `;
+}
+
+async function updateLiveDistanceFromMeBadgeAsync(p) {
+    if (!p || !p.lat || !p.lng || !navigator.onLine) return;
+    if (!window.yatriLiveCoords || !window.yatriLiveCoords.lat || !window.yatriLiveCoords.lng) return;
+
+    const badgeEl = document.getElementById(`live_dist_from_me_${p.id}`);
+    if (!badgeEl) return;
+
+    const uLat = parseFloat(window.yatriLiveCoords.lat);
+    const uLng = parseFloat(window.yatriLiveCoords.lng);
+    const pLat = parseFloat(p.lat);
+    const pLng = parseFloat(p.lng);
+
+    if (getDistanceInMeters(uLat, uLng, pLat, pLng) < 60) return;
+
+    const liveCacheKey = `live_dist_popup_${p.id}`;
+    let roadKm = window.osrmDistanceCache[liveCacheKey] || null;
+
+    if (roadKm === null) {
+        try {
+            const url = `https://router.project-osrm.org/route/v1/foot/${uLng},${uLat};${pLng},${pLat}?overview=false`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+                roadKm = parseFloat((data.routes[0].distance / 1000).toFixed(1));
+                window.osrmDistanceCache[liveCacheKey] = roadKm;
+            }
+        } catch (e) {}
+    }
+
+    const customKm = getCustomRouteKmBetween(uLat, uLng, pLat, pLng);
+    let finalKm = roadKm;
+    if (roadKm !== null && customKm !== null) {
+        finalKm = Math.min(roadKm, customKm);
+    } else if (customKm !== null) {
+        finalKm = customKm;
+    }
+
+    if (finalKm !== null && document.getElementById(`live_dist_from_me_${p.id}`)) {
+        document.getElementById(`live_dist_from_me_${p.id}`).innerText = `${finalKm} km`;
+    }
+}
+
+// =========================================================
 // LAZY POPUP HTML BUILDER (ONLY RUNS WHEN USER TAPS A MARKER)
 // =========================================================
 function buildPadavPopupHtmlOnDemand(p) {
@@ -2193,6 +2291,8 @@ function buildPadavPopupHtmlOnDemand(p) {
     const startTag = isStart
         ? `<div style="background:#2e7d32; color:white; padding:4px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:5px; text-align:center;">🚩 आपका प्रारंभिक पड़ाव</div>`
         : `<button type="button" onclick="setManualStartPadav('${p.id}')" style="width:100%; background:#e8f5e9; color:#1b5e20; border:1px solid #a5d6a7; padding:4px 6px; border-radius:4px; font-size:11px; font-weight:bold; margin-bottom:6px; cursor:pointer;">🚩 इसे प्रारंभिक पड़ाव (Start) बनाएं</button>`;
+
+    const liveDistFromMeHtml = getLiveDistanceFromMeHtml(p);
 
     let descriptionPreviewHtml = '';
     if (p.description && p.description.trim().length > 0) {
@@ -2309,6 +2409,7 @@ function buildPadavPopupHtmlOnDemand(p) {
                 ${startTag}
                 <span style="font-size:11px; background:#fff3e0; color:#e65100; padding:2px 6px; border-radius:4px; font-weight:bold;">${p.sub_route || window.activeYatra.name}</span>
                 <h4 style="margin:6px 0 4px 0; color:#222; font-size:15px;">${p.name}</h4>
+                ${liveDistFromMeHtml}
                 ${descriptionPreviewHtml}
                 ${pathsHtml}
                 ${facilitySectionHtml}
@@ -2356,6 +2457,7 @@ function createSinglePadavMarker(p) {
     marker.on('popupopen', () => {
         const built = buildPadavPopupHtmlOnDemand(p);
         marker.setPopupContent(built.html);
+        updateLiveDistanceFromMeBadgeAsync(p);
         built.nextList.forEach((np, idx) => {
             const targetP = window.activeYatraPadavs.find(item => String(item.id) === String(np.id));
             if (targetP) {
