@@ -1,5 +1,5 @@
 // =========================================================
-// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION, PAGDANDI/SATELLITE LAYERS & CUSTOM ROUTE EDIT/DELETE
+// PARIKRAMAPATH - VIEWPORT VIRTUALIZATION, PAGDANDI/SATELLITE LAYERS & GPS-FIRST ORIGIN
 // =========================================================
 
 window.map = null;
@@ -674,7 +674,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
     let bestFullCoords = null;
     let bestFullName = '';
 
-    // 1. Single custom route mein dono padav (A->B aur B->A dono dishaon me)
     for (const polyItem of polylines) {
         const nearStart = getNearestPointOnPolyline(lat1, lng1, polyItem);
         if (nearStart.distMeters > snapToleranceMeters) continue;
@@ -706,7 +705,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return res;
     }
 
-    // 2. Do jude hue (chained) custom route segments (A->B aur B->A dono me)
     for (let i = 0; i < polylines.length; i++) {
         const polyA = polylines[i];
         const startOnA = getNearestPointOnPolyline(lat1, lng1, polyA);
@@ -771,7 +769,6 @@ function findCustomRouteMatch(lat1, lng1, lat2, lng2) {
         return res;
     }
 
-    // 3. PARTIAL HYBRID: Kahi se bhi custom route connect ho
     let bestPartial = null;
     let bestHeuristicMeters = Infinity;
     const directSpanMeters = getDistanceInMeters(lat1, lng1, lat2, lng2);
@@ -874,7 +871,6 @@ function getRemainingCustomRouteKmFromLiveGps(uLat, uLng, targetPadav) {
     return getOfflineEstimatedPathKm(uLat, uLng, lat2, lng2);
 }
 
-// Dono (Direct Walking/Pagdandi KM aur Custom Route KM) nikal kar sabse chhota rasta pehle dein
 function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     if (!fromPadav || !toPadav) return savedKm || null;
 
@@ -900,7 +896,6 @@ function getResolvedPathKmSync(fromPadav, toPadav, savedKm, routeIdx = 0) {
     return getOfflineEstimatedPathKm(lat1, lng1, lat2, lng2);
 }
 
-// OSRM Walking/Foot routing (pagdandi, chhote raste aur sadak sab shamil)
 async function fetchOsrmSegmentDistanceAndGeom(ptA, ptB) {
     const segKey = `seg_${ptA[0].toFixed(5)}_${ptA[1].toFixed(5)}_${ptB[0].toFixed(5)}_${ptB[1].toFixed(5)}`;
     if (window.osrmDistanceCache[segKey] && window.osrmGeometryCache[segKey]) {
@@ -1318,7 +1313,6 @@ window.togglePagdandiTrailMapLayer = function() {
     if (!window.map || !window._osmBaseTileLayer || !window._satelliteHybridGroup || !window._cyclOsmTrailTileLayer) return;
     const btn = document.getElementById('btnTogglePagdandiMap');
 
-    // 3-Mode Cycle: 0 = Normal OSM -> 1 = Satellite + Labels (Google Earth jaisa har chhota rasta) -> 2 = CyclOSM Pagdandi Map
     window._mapModeIndex = ((window._mapModeIndex || 0) + 1) % 3;
 
     window.map.removeLayer(window._osmBaseTileLayer);
@@ -1612,6 +1606,89 @@ function openPadavDetailsModal(padavId) {
 }
 
 // =========================================================
+// GPS-FIRST ACTIVE ORIGIN & NEXT ASHRAM/PADAV RESOLVER
+// =========================================================
+function isAshramOrStayPadav(p) {
+    if (!p) return false;
+    const cat = (p.category || '').toLowerCase();
+    const name = (p.name || '').toLowerCase();
+    const stay = (p.niwas_type || '').toLowerCase();
+    return cat.includes('ashram') ||
+           cat.includes('dharamshala') ||
+           cat.includes('mandir') ||
+           name.includes('ashram') ||
+           name.includes('आश्रम') ||
+           name.includes('धर्मशाला') ||
+           (stay && !stay.includes('no stay') && !stay.includes('none'));
+}
+
+function resolveSingleActiveOriginPadav(visibleList) {
+    if (!Array.isArray(visibleList) || visibleList.length === 0) return null;
+
+    if (window.focusedOriginPadavId) {
+        const clicked = visibleList.find(p => String(p.id) === String(window.focusedOriginPadavId));
+        if (clicked) return clicked;
+    }
+
+    const yatraSlug = (window.activeYatra?.slug || '').toLowerCase();
+    const yatraName = (window.activeYatra?.name || '').toLowerCase();
+    const isNarmadaParikrama = yatraSlug.includes('narmada') || yatraName.includes('narmada');
+
+    if (window.yatriLiveCoords && window.yatriLiveCoords.lat && window.yatriLiveCoords.lng) {
+        const uLat = parseFloat(window.yatriLiveCoords.lat);
+        const uLng = parseFloat(window.yatriLiveCoords.lng);
+
+        const candidates = visibleList.filter(p => {
+            if (!p.lat || !p.lng) return false;
+            if (window.passedPadavIds.has(p.id)) return false;
+            if (window.abandonedBranchIds.has(p.id)) return false;
+            if (isNarmadaParikrama && window.selectedStartPadav && !isSameNarmadaTat(window.selectedStartPadav, p)) {
+                return false;
+            }
+            return true;
+        });
+
+        const pool = candidates.length > 0 ? candidates : visibleList.filter(p => p.lat && p.lng);
+        if (pool.length > 0) {
+            const ashramPool = pool.filter(isAshramOrStayPadav);
+            const searchPool = ashramPool.length > 0 ? ashramPool : pool;
+
+            let bestPadav = searchPool[0];
+            let bestScore = Infinity;
+
+            for (const p of searchPool) {
+                const distMeters = getDistanceInMeters(uLat, uLng, parseFloat(p.lat), parseFloat(p.lng));
+                const score = distMeters < 350 ? distMeters * 0.5 : distMeters;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestPadav = p;
+                }
+            }
+
+            window.passedPadavIds.forEach(pid => {
+                const oldP = (window.activeYatraPadavs || []).find(item => String(item.id) === String(pid));
+                if (oldP && oldP.lat && oldP.lng) {
+                    const dOld = getDistanceInMeters(uLat, uLng, parseFloat(oldP.lat), parseFloat(oldP.lng));
+                    const dBest = getDistanceInMeters(uLat, uLng, parseFloat(bestPadav.lat), parseFloat(bestPadav.lng));
+                    if (dOld > dBest + 800) {
+                        window.passedPadavIds.delete(pid);
+                    }
+                }
+            });
+
+            return bestPadav;
+        }
+    }
+
+    if (window.selectedStartPadav && !window.passedPadavIds.has(window.selectedStartPadav.id)) {
+        const startMatch = visibleList.find(p => String(p.id) === String(window.selectedStartPadav.id));
+        if (startMatch) return startMatch;
+    }
+
+    return visibleList[0];
+}
+
+// =========================================================
 // YATRI LIVE PROGRESS TRACKER (WORKS 100% OFFLINE + SYNCS DAY-WISE DIARY)
 // =========================================================
 function processYatriLiveGpsCoordinates(uLat, uLng, accuracy = 0) {
@@ -1643,57 +1720,27 @@ function processYatriLiveGpsCoordinates(uLat, uLng, accuracy = 0) {
 
     if (!isUserAdminOrMod()) {
         (window.activeYatraPadavs || []).forEach(p => {
-            if (window.passedPadavIds.has(p.id)) return;
-            const distFromPadav = getDistanceInMeters(uLat, uLng, p.lat, p.lng);
+            if (!p.lat || !p.lng) return;
+            const distFromPadav = getDistanceInMeters(uLat, uLng, parseFloat(p.lat), parseFloat(p.lng));
 
-            if (distFromPadav > 500) {
+            if (distFromPadav > 500 && !window.passedPadavIds.has(p.id)) {
                 const synced = getSyncedNextPadavsForPadav(p, isNarmadaParikrama);
                 const nextArr = synced.list;
 
-                if (Array.isArray(nextArr) && nextArr.length > 0) {
-                    const movedTowardAnyNext = nextArr.some(np => {
-                        const targetObj = window.activeYatraPadavs.find(x => String(x.id) === String(np.id));
-                        if (!targetObj) return false;
-                        const totalSpan = getDistanceInMeters(p.lat, p.lng, targetObj.lat, targetObj.lng);
-                        const distToNext = getDistanceInMeters(uLat, uLng, targetObj.lat, targetObj.lng);
-                        return distToNext < (totalSpan - 150);
-                    });
+                const isCloserToNext = Array.isArray(nextArr) && nextArr.some(np => {
+                    const targetObj = window.activeYatraPadavs.find(x => String(x.id) === String(np.id));
+                    if (!targetObj || !targetObj.lat || !targetObj.lng) return false;
+                    const distToNext = getDistanceInMeters(uLat, uLng, parseFloat(targetObj.lat), parseFloat(targetObj.lng));
+                    return distToNext < distFromPadav;
+                });
 
-                    if (movedTowardAnyNext) {
-                        window.passedPadavIds.add(p.id);
-                        if (window.ParikramaOffline && typeof window.ParikramaOffline.recordPadavStopInDiary === 'function') {
-                            window.ParikramaOffline.recordPadavStopInDiary(p, false);
-                        }
-                        if (String(window.focusedOriginPadavId) === String(p.id)) {
-                            window.focusedOriginPadavId = null;
-                        }
-                        statusChanged = true;
-
-                        if (nextArr.length > 1) {
-                            const branchProgress = nextArr.map(np => {
-                                const tObj = window.activeYatraPadavs.find(x => String(x.id) === String(np.id));
-                                if (!tObj) return null;
-                                const span = getDistanceInMeters(p.lat, p.lng, tObj.lat, tObj.lng);
-                                const rem = getDistanceInMeters(uLat, uLng, tObj.lat, tObj.lng);
-                                return { id: tObj.id, gainedMeters: span - rem };
-                            }).filter(Boolean);
-
-                            if (branchProgress.length > 1) {
-                                branchProgress.sort((a, b) => b.gainedMeters - a.gainedMeters);
-                                const chosen = branchProgress[0];
-                                const runnerUp = branchProgress[1];
-                                if (chosen.gainedMeters > 450 && (chosen.gainedMeters - runnerUp.gainedMeters) > 350) {
-                                    for (let k = 1; k < branchProgress.length; k++) {
-                                        window.abandonedBranchIds.add(branchProgress[k].id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if (window.selectedStartPadav && String(window.selectedStartPadav.id) === String(p.id)) {
+                if (isCloserToNext || (window.selectedStartPadav && String(window.selectedStartPadav.id) === String(p.id))) {
                     window.passedPadavIds.add(p.id);
                     if (window.ParikramaOffline && typeof window.ParikramaOffline.recordPadavStopInDiary === 'function') {
                         window.ParikramaOffline.recordPadavStopInDiary(p, false);
+                    }
+                    if (String(window.focusedOriginPadavId) === String(p.id)) {
+                        window.focusedOriginPadavId = null;
                     }
                     statusChanged = true;
                 }
@@ -1795,7 +1842,6 @@ async function initAndLoadIsolatedMap() {
             attribution: '© OpenStreetMap | Parikramapath'
         });
 
-        // Satellite + Gaon/Nadi Labels (Google Maps Satellite jaisa har chhota kachcha rasta aur pagdandi dikhane ke liye)
         const esriSatellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
             maxZoom: 19,
             attribution: '© Esri Satellite | Parikramapath'
@@ -1805,7 +1851,6 @@ async function initAndLoadIsolatedMap() {
         });
         window._satelliteHybridGroup = L.layerGroup([esriSatellite, esriLabels]);
 
-        // CyclOSM + OpenTopoMap (Pagdandi, Footpath aur Gaon ke chhote raste)
         window._cyclOsmTrailTileLayer = L.tileLayer('https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png', {
             maxZoom: 19,
             attribution: '© CyclOSM / OpenStreetMap (पगडंडी व छोटे रास्ते) | Parikramapath'
@@ -1837,7 +1882,6 @@ async function initAndLoadIsolatedMap() {
         injectLocateMeButtonOnMap();
         injectNextPadavPickerSearch();
 
-        // MAP CLICK HANDLER
         window.map.on('click', async function(e) {
             const clickLat = e.latlng.lat;
             const clickLng = e.latlng.lng;
@@ -1886,7 +1930,6 @@ async function initAndLoadIsolatedMap() {
 
     setTimeout(() => { if (window.map) window.map.invalidateSize(); }, 150);
 
-    // 1. CUSTOM DRAWN ROUTES + PADAVS LOAD (ONLINE + AUTOMATIC OFFLINE FALLBACK)
     let loadedRoutes = [];
     let loadedPadavs = window.yatraPadavsForSelection || [];
 
@@ -1925,7 +1968,6 @@ async function initAndLoadIsolatedMap() {
     invalidateCustomRouteCaches();
     renderCustomRoutesOnMap();
 
-    // 2. AB PADAVS RENDER KAREIN (VIEWPORT VIRTUALIZED FOR 1500+ PADAVS)
     window.activeYatraPadavs = loadedPadavs;
     if (window.selectedStartPadav && window.activeYatraPadavs.length > 0) {
         const freshMatch = window.activeYatraPadavs.find(item => String(item.id) === String(window.selectedStartPadav.id));
@@ -1933,46 +1975,11 @@ async function initAndLoadIsolatedMap() {
     }
     renderIsolatedPadavs(window.activeYatraPadavs, true);
 
-    // 3. AGAR SUPER_ADMIN YA ADMIN HAI TO SABHI ACTIVE YATRIS KI LIVE LOCATION LOAD KAREIN
     if (isStrictSuperOrAdmin()) {
         setTimeout(loadAllActiveYatrisForAdmin, 600);
     }
 
-    // 4. AGAR PEHLE SE CHALU GPS FOLLOW RECORDING BACKUP ME HAI TO USE TURANT RESTORE KAREIN
     restoreActiveGpsFollowIfNeeded();
-}
-
-// =========================================================
-// ACTIVE PADAV RESOLVER (START -> A -> B -> C AUTO-PROGRESSION)
-// =========================================================
-function resolveSingleActiveOriginPadav(visibleList) {
-    if (!Array.isArray(visibleList) || visibleList.length === 0) return null;
-
-    if (window.focusedOriginPadavId) {
-        const clicked = visibleList.find(p => String(p.id) === String(window.focusedOriginPadavId));
-        if (clicked) return clicked;
-    }
-
-    if (window.selectedStartPadav && !window.passedPadavIds.has(window.selectedStartPadav.id)) {
-        const startMatch = visibleList.find(p => String(p.id) === String(window.selectedStartPadav.id));
-        if (startMatch) return startMatch;
-    }
-
-    if (window.yatriLiveCoords && window.yatriLiveCoords.lat && window.yatriLiveCoords.lng) {
-        let nearest = null;
-        let bestDist = Infinity;
-        for (const p of visibleList) {
-            if (!p.lat || !p.lng) continue;
-            const d = getDistanceInMeters(window.yatriLiveCoords.lat, window.yatriLiveCoords.lng, p.lat, p.lng);
-            if (d < bestDist) {
-                bestDist = d;
-                nearest = p;
-            }
-        }
-        if (nearest) return nearest;
-    }
-
-    return visibleList[0];
 }
 
 async function drawAutoPadavConnectingLines(visibleList) {
@@ -2032,7 +2039,6 @@ async function drawAutoPadavConnectingLines(visibleList) {
         const lat2 = parseFloat(targetP.lat);
         const lng2 = parseFloat(targetP.lng);
 
-        // 1. Direct Walking/Pagdandi + Road route (OSRM foot routing ya Offline estimate) tayyar karein
         let directRoadKm = null;
         let directRoadCoords = null;
 
@@ -2072,7 +2078,6 @@ async function drawAutoPadavConnectingLines(visibleList) {
             }
         }
 
-        // 2. Custom route (ya Hybrid Custom+Pagdandi/Road) check karein
         const customMatch = findCustomRouteMatch(lat1, lng1, lat2, lng2);
         let customTotalKm = null;
         let customDrawCoords = null;
